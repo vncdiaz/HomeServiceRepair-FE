@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'node:test'
+
+import {
+  createBooking,
+  deleteBooking,
+  forgotCustomerPassword,
+  getCustomerBookings,
+  loginAdmin,
+  loginCustomer,
+  loginTechnician,
+  registerCustomer,
+  resetCustomerPassword,
+  searchLocationCoordinates,
+  searchLocationSuggestions,
+  updateBooking,
+  verifyCustomerOtp,
+} from '../src/api.js'
+
+const originalFetch = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
+
+function mockJsonResponse(payload, ok = true, status = 200) {
+  return {
+    ok,
+    status,
+    headers: {
+      get: () => 'application/json',
+    },
+    json: async () => payload,
+  }
+}
+
+test('loginCustomer posts credentials to the backend login endpoint', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return mockJsonResponse({
+      success: true,
+      message: 'Login successful.',
+      data: { token: 'jwt-token' },
+    })
+  }
+
+  const result = await loginCustomer({
+    email: 'customer@example.com',
+    password: 'secret',
+  })
+
+  assert.equal(result.data.token, 'jwt-token')
+  assert.equal(calls[0][0], 'http://localhost:8080/auth/login')
+  assert.equal(calls[0][1].method, 'POST')
+  assert.equal(calls[0][1].body, JSON.stringify({
+    email: 'customer@example.com',
+    password: 'secret',
+  }))
+})
+
+test('admin and technician login use the shared backend login endpoint', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return mockJsonResponse({
+      success: true,
+      message: 'Login successful.',
+      data: { token: 'jwt-token' },
+    })
+  }
+
+  await loginAdmin({ email: 'admin@example.com', password: 'secret' })
+  await loginTechnician({ email: 'tech@example.com', password: 'secret' })
+
+  assert.equal(calls[0][0], 'http://localhost:8080/auth/login')
+  assert.equal(calls[0][1].method, 'POST')
+  assert.equal(calls[0][1].body, JSON.stringify({
+    email: 'admin@example.com',
+    password: 'secret',
+  }))
+  assert.equal(calls[1][0], 'http://localhost:8080/auth/login')
+  assert.equal(calls[1][1].method, 'POST')
+  assert.equal(calls[1][1].body, JSON.stringify({
+    email: 'tech@example.com',
+    password: 'secret',
+  }))
+})
+
+test('customer registration, verification, and password reset use auth endpoints', async () => {
+  const paths = []
+  globalThis.fetch = async (url) => {
+    paths.push(url)
+    return mockJsonResponse({ success: true, message: 'OK', data: {} })
+  }
+
+  await registerCustomer({ email: 'new@example.com' })
+  await verifyCustomerOtp({ email: 'new@example.com', otpCode: '123456' })
+  await forgotCustomerPassword({ email: 'new@example.com' })
+  await resetCustomerPassword({
+    email: 'new@example.com',
+    otpCode: '123456',
+    newPassword: 'new-secret',
+  })
+
+  assert.deepEqual(paths, [
+    'http://localhost:8080/auth/register/customer',
+    'http://localhost:8080/auth/verify-otp',
+    'http://localhost:8080/auth/customer/forgot-password',
+    'http://localhost:8080/auth/customer/reset-password',
+  ])
+})
+
+test('booking requests include bearer authorization', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return mockJsonResponse({ success: true, message: 'OK', data: [] })
+  }
+
+  await getCustomerBookings('customer-1', 'token-1')
+  await createBooking({ customerId: 'customer-1' }, 'token-2')
+  await updateBooking('booking-1', { customerId: 'customer-1' }, 'token-3')
+  await deleteBooking('booking-2', 'token-4')
+
+  assert.equal(calls[0][0], 'http://localhost:8080/bookings/customer/customer-1')
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer token-1')
+  assert.equal(calls[1][0], 'http://localhost:8080/bookings/save')
+  assert.equal(calls[1][1].method, 'POST')
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer token-2')
+  assert.equal(calls[2][0], 'http://localhost:8080/bookings/booking-1')
+  assert.equal(calls[2][1].method, 'PUT')
+  assert.equal(calls[2][1].headers.Authorization, 'Bearer token-3')
+  assert.equal(calls[3][0], 'http://localhost:8080/bookings/booking-2')
+  assert.equal(calls[3][1].method, 'DELETE')
+  assert.equal(calls[3][1].headers.Authorization, 'Bearer token-4')
+})
+
+test('searchLocationCoordinates returns address and hidden booking coordinates', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return mockJsonResponse([
+      {
+        display_name: 'General Trias, Cavite, Philippines',
+        lat: '14.321',
+        lon: '120.907',
+      },
+    ])
+  }
+
+  const location = await searchLocationCoordinates('General Trias Cavite')
+
+  assert.equal(calls[0][0], 'https://nominatim.openstreetmap.org/search?format=json&limit=5&q=General%20Trias%20Cavite')
+  assert.equal(calls[0][1].headers.Accept, 'application/json')
+  assert.deepEqual(location, {
+    address: 'General Trias, Cavite, Philippines',
+    latitude: '14.321',
+    longitude: '120.907',
+  })
+})
+
+test('searchLocationSuggestions returns multiple selectable locations', async () => {
+  globalThis.fetch = async () => mockJsonResponse([
+    {
+      display_name: 'General Trias, Cavite, Philippines',
+      lat: '14.321',
+      lon: '120.907',
+    },
+    {
+      display_name: 'General Trias City Hall, Cavite, Philippines',
+      lat: '14.283',
+      lon: '120.881',
+    },
+  ])
+
+  const suggestions = await searchLocationSuggestions('General Trias')
+
+  assert.deepEqual(suggestions, [
+    {
+      address: 'General Trias, Cavite, Philippines',
+      latitude: '14.321',
+      longitude: '120.907',
+    },
+    {
+      address: 'General Trias City Hall, Cavite, Philippines',
+      latitude: '14.283',
+      longitude: '120.881',
+    },
+  ])
+})
+
+test('searchLocationSuggestions retries Philippine addresses with country context', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+
+    if (calls.length === 1) return mockJsonResponse([])
+
+    return mockJsonResponse([
+      {
+        display_name: 'SM City Santa Mesa, Quezon City, Metro Manila, Philippines',
+        lat: '14.6042',
+        lon: '121.0189',
+      },
+    ])
+  }
+
+  const suggestions = await searchLocationSuggestions('sm sta mesa')
+
+  assert.equal(calls[0][0], 'https://nominatim.openstreetmap.org/search?format=json&limit=5&q=sm%20sta%20mesa')
+  assert.equal(calls[1][0], 'https://nominatim.openstreetmap.org/search?format=json&limit=5&q=sm%20sta%20mesa%20Philippines')
+  assert.deepEqual(suggestions, [
+    {
+      address: 'SM City Santa Mesa, Quezon City, Metro Manila, Philippines',
+      latitude: '14.6042',
+      longitude: '121.0189',
+    },
+  ])
+})
+
+test('searchLocationCoordinates throws when no location matches', async () => {
+  globalThis.fetch = async () => mockJsonResponse([])
+
+  await assert.rejects(
+    () => searchLocationCoordinates('not a real location'),
+    /Location was not found/,
+  )
+})
+
+test('API helpers throw backend messages for failed responses', async () => {
+  globalThis.fetch = async () => mockJsonResponse({
+    success: false,
+    message: 'Invalid email or password.',
+    data: null,
+  }, false, 401)
+
+  await assert.rejects(
+    () => loginCustomer({ email: 'bad@example.com', password: 'wrong' }),
+    /Invalid email or password\./,
+  )
+})
