@@ -1,6 +1,18 @@
 const API_BASE_URL = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8080'
 
+export class UnauthorizedError extends Error {
+  constructor(message = 'Your session has expired. Please log in again.') {
+    super(message)
+    this.name = 'UnauthorizedError'
+  }
+}
+
+export function isUnauthorizedError(error) {
+  return error instanceof UnauthorizedError
+}
+
 async function request(path, options = {}) {
+  const hasBearerToken = Boolean(options.headers?.Authorization)
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
@@ -13,6 +25,10 @@ async function request(path, options = {}) {
   const payload = contentType?.includes('application/json')
     ? await response.json()
     : null
+
+  if (response.status === 401 && hasBearerToken) {
+    throw new UnauthorizedError(payload?.message)
+  }
 
   if (!response.ok || payload?.success === false) {
     throw new Error(payload?.message || `Request failed with ${response.status}`)
@@ -82,6 +98,18 @@ export function getCustomerBookings(customerId, token) {
   })
 }
 
+export function getAllBookings(token) {
+  return request('/bookings/findAll', {
+    headers: authHeaders(token),
+  })
+}
+
+export function getTechnicianBookings(technicianId, token) {
+  return request(`/bookings/technician/${technicianId}`, {
+    headers: authHeaders(token),
+  })
+}
+
 export function createBooking(data, token) {
   return request('/bookings/save', {
     method: 'POST',
@@ -102,6 +130,29 @@ export function deleteBooking(bookingId, token) {
   return request(`/bookings/${bookingId}`, {
     method: 'DELETE',
     headers: authHeaders(token),
+  })
+}
+
+export function assignTechnicianToBooking(bookingId, data, token) {
+  const options = {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(data),
+  }
+
+  return request(`/bookings/assign/${bookingId}`, options)
+    .catch((error) => {
+      if (!/404/.test(error.message)) throw error
+
+      return request(`/bookings/assign-technician/${bookingId}`, options)
+    })
+}
+
+export function updateBookingStatus(bookingId, bookingStatus, token) {
+  return request(`/bookings/update-status/${bookingId}`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ bookingStatus }),
   })
 }
 

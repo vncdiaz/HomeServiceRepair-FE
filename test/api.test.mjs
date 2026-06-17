@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 
 import {
+  assignTechnicianToBooking,
   createBooking,
   deleteBooking,
   forgotCustomerPassword,
+  getAllBookings,
   getCustomerBookings,
+  isUnauthorizedError,
   loginAdmin,
   loginCustomer,
   loginTechnician,
@@ -14,6 +17,7 @@ import {
   searchLocationCoordinates,
   searchLocationSuggestions,
   updateBooking,
+  updateBookingStatus,
   verifyCustomerOtp,
 } from '../src/api.js'
 
@@ -122,6 +126,9 @@ test('booking requests include bearer authorization', async () => {
   await createBooking({ customerId: 'customer-1' }, 'token-2')
   await updateBooking('booking-1', { customerId: 'customer-1' }, 'token-3')
   await deleteBooking('booking-2', 'token-4')
+  await getAllBookings('token-5')
+  await assignTechnicianToBooking('booking-3', { technicianId: 'tech-1' }, 'token-6')
+  await updateBookingStatus('booking-4', 'APPROVED', 'token-7')
 
   assert.equal(calls[0][0], 'http://localhost:8080/bookings/customer/customer-1')
   assert.equal(calls[0][1].headers.Authorization, 'Bearer token-1')
@@ -134,6 +141,16 @@ test('booking requests include bearer authorization', async () => {
   assert.equal(calls[3][0], 'http://localhost:8080/bookings/booking-2')
   assert.equal(calls[3][1].method, 'DELETE')
   assert.equal(calls[3][1].headers.Authorization, 'Bearer token-4')
+  assert.equal(calls[4][0], 'http://localhost:8080/bookings/findAll')
+  assert.equal(calls[4][1].headers.Authorization, 'Bearer token-5')
+  assert.equal(calls[5][0], 'http://localhost:8080/bookings/assign/booking-3')
+  assert.equal(calls[5][1].method, 'POST')
+  assert.equal(calls[5][1].headers.Authorization, 'Bearer token-6')
+  assert.equal(calls[5][1].body, JSON.stringify({ technicianId: 'tech-1' }))
+  assert.equal(calls[6][0], 'http://localhost:8080/bookings/update-status/booking-4')
+  assert.equal(calls[6][1].method, 'POST')
+  assert.equal(calls[6][1].headers.Authorization, 'Bearer token-7')
+  assert.equal(calls[6][1].body, JSON.stringify({ bookingStatus: 'APPROVED' }))
 })
 
 test('searchLocationCoordinates returns address and hidden booking coordinates', async () => {
@@ -239,4 +256,41 @@ test('API helpers throw backend messages for failed responses', async () => {
     () => loginCustomer({ email: 'bad@example.com', password: 'wrong' }),
     /Invalid email or password\./,
   )
+})
+
+test('API helpers identify expired access tokens from unauthorized responses', async () => {
+  globalThis.fetch = async () => mockJsonResponse({
+    success: false,
+    message: 'Invalid or expired token.',
+    data: null,
+  }, false, 401)
+
+  await assert.rejects(
+    () => getAllBookings('expired-token'),
+    (error) => {
+      assert.equal(isUnauthorizedError(error), true)
+      assert.equal(error.message, 'Invalid or expired token.')
+      return true
+    },
+  )
+})
+
+test('assignTechnicianToBooking retries the compatibility endpoint on not found', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+
+    if (calls.length === 1) {
+      return mockJsonResponse({ success: false, message: 'Request failed with 404' }, false, 404)
+    }
+
+    return mockJsonResponse({ success: true, message: 'Assigned', data: { bookingId: 'booking-1' } })
+  }
+
+  const result = await assignTechnicianToBooking('booking-1', { technicianId: 'tech-1' }, 'token-1')
+
+  assert.equal(result.message, 'Assigned')
+  assert.equal(calls[0][0], 'http://localhost:8080/bookings/assign/booking-1')
+  assert.equal(calls[1][0], 'http://localhost:8080/bookings/assign-technician/booking-1')
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer token-1')
 })

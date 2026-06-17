@@ -1,12 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  assignTechnicianToBooking,
   createBooking,
   createTechnician,
   deleteBooking,
   deleteTechnician,
   forgotCustomerPassword,
+  getAllBookings,
   getCustomerBookings,
+  getTechnicianBookings,
   getTechnicians,
+  isUnauthorizedError,
   loginAdmin,
   loginCustomer,
   loginTechnician,
@@ -14,10 +18,13 @@ import {
   resetCustomerPassword,
   searchLocationSuggestions,
   updateBooking,
+  updateBookingStatus,
   updateTechnician,
   verifyCustomerOtp,
 } from './api'
 import { clearBookingFields, getEmptyBookingForm } from './bookingForm'
+import logoUrl from '../logo.svg'
+import 'mapbox-gl/dist/mapbox-gl.css'
 import './App.css'
 
 const initialLoginForm = {
@@ -63,6 +70,14 @@ const initialTechnicianForm = {
   availableDays: '',
   availableStartTime: '',
   availableEndTime: '',
+  availableHours: {},
+}
+
+const initialAssignTechnicianForm = {
+  bookingId: '',
+  technicianId: '',
+  assignedSchedule: '',
+  adminNotes: '',
 }
 
 const technicianAvailabilityDays = [
@@ -74,6 +89,14 @@ const technicianAvailabilityDays = [
   'Saturday',
   'Sunday',
 ]
+const calendarWeekDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+const mapboxAccessToken = import.meta.env?.VITE_MAPBOX_ACCESS_TOKEN || ''
+const defaultMapboxLocation = {
+  latitude: '14.3214',
+  longitude: '120.9073',
+  label: 'General Trias Cavite Philippines',
+}
 
 function getStoredSession() {
   const saved = localStorage.getItem('hsr.customer.session')
@@ -81,7 +104,14 @@ function getStoredSession() {
   if (!saved) return null
 
   try {
-    return JSON.parse(saved)
+    const storedSession = JSON.parse(saved)
+
+    if (isSessionExpired(storedSession)) {
+      localStorage.removeItem('hsr.customer.session')
+      return null
+    }
+
+    return storedSession
   } catch {
     localStorage.removeItem('hsr.customer.session')
     return null
@@ -92,8 +122,73 @@ function getSessionRole(session) {
   return String(session?.role || session?.activeRole || '').toUpperCase()
 }
 
+function getSessionExpiryTime(session) {
+  if (!session?.expiresAt) return null
+
+  const expiresAt = Date.parse(session.expiresAt)
+  return Number.isFinite(expiresAt) ? expiresAt : null
+}
+
+function isSessionExpired(session) {
+  const expiresAt = getSessionExpiryTime(session)
+  return expiresAt !== null && expiresAt <= Date.now()
+}
+
+function getSessionExpiryDelay(session) {
+  const expiresAt = getSessionExpiryTime(session)
+  return expiresAt === null ? null : Math.max(expiresAt - Date.now(), 0)
+}
+
+function getCustomerName(customer) {
+  const name = [customer?.firstName, customer?.lastName]
+    .map((part) => String(part || '').trim())
+    .filter(Boolean)
+    .join(' ')
+
+  return name || customer?.email || 'Customer'
+}
+
+function getCustomerInitials(customerName) {
+  const initials = String(customerName || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join('')
+
+  return initials || 'C'
+}
+
 function isExpectedRole(session, expectedRole) {
   return getSessionRole(session) === expectedRole
+}
+
+function getMapboxLocation({ latitude, longitude, mapSearch, fullAddress }, customer, useAddressFallback = true) {
+  const label = mapSearch || (useAddressFallback ? fullAddress || customer?.address : '') || defaultMapboxLocation.label
+
+  if (latitude && longitude) {
+    return {
+      latitude: String(latitude),
+      longitude: String(longitude),
+      label,
+    }
+  }
+
+  return {
+    ...defaultMapboxLocation,
+    label,
+  }
+}
+
+function getMapboxSearchUrl({ latitude, longitude, mapSearch, fullAddress }, customer, useAddressFallback = true) {
+  const location = getMapboxLocation({ latitude, longitude, mapSearch, fullAddress }, customer, useAddressFallback)
+
+  if (latitude && longitude) {
+    return `https://www.mapbox.com/search?query=${encodeURIComponent(`${location.latitude},${location.longitude}`)}`
+  }
+
+  return `https://www.mapbox.com/search?query=${encodeURIComponent(location.label)}`
 }
 
 function getGoogleMapsEmbedUrl({ latitude, longitude, mapSearch, fullAddress }, customer, useAddressFallback = true) {
@@ -166,7 +261,7 @@ function prepareBookingForSubmit(bookingForm, customer) {
   if (pinnedCoordinates) {
     resolvedBookingForm = {
       ...resolvedBookingForm,
-      pinnedLocation: getGoogleMapsSearchUrl({
+      pinnedLocation: getMapboxSearchUrl({
         latitude: pinnedCoordinates.latitude,
         longitude: pinnedCoordinates.longitude,
       }, customer),
@@ -182,6 +277,7 @@ function prepareBookingForSubmit(bookingForm, customer) {
     ['Issue description', resolvedBookingForm.issueDescription],
     ['Preferred date', resolvedBookingForm.preferredDate],
     ['Preferred time', resolvedBookingForm.preferredTime],
+    ['Payment method', resolvedBookingForm.paymentMethod],
     ['Complete address', resolvedBookingForm.fullAddress],
     ['Pinned location search', resolvedBookingForm.mapSearch],
   ]
@@ -195,10 +291,14 @@ function prepareBookingForSubmit(bookingForm, customer) {
     throw new Error('Please search and select your pinned location before submitting.')
   }
 
+  if (!isFutureBookingDate(resolvedBookingForm.preferredDate)) {
+    throw new Error('Preferred date must be tomorrow or later.')
+  }
+
   if (!resolvedBookingForm.pinnedLocation) {
     resolvedBookingForm = {
       ...resolvedBookingForm,
-      pinnedLocation: getGoogleMapsSearchUrl(resolvedBookingForm, customer, false),
+      pinnedLocation: getMapboxSearchUrl(resolvedBookingForm, customer, false),
     }
   }
 
@@ -217,6 +317,24 @@ function buildBookingPayload(bookingForm, customer) {
   }
 }
 
+function getTomorrowDateInputValue() {
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  return formatDateInputValue(tomorrow)
+}
+
+function formatDateInputValue(date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function isFutureBookingDate(value) {
+  if (!value) return false
+  return value >= getTomorrowDateInputValue()
+}
+
 function bookingToForm(booking) {
   return {
     deviceBrand: booking.deviceBrand || '',
@@ -227,7 +345,7 @@ function bookingToForm(booking) {
     mapSearch: booking.latitude && booking.longitude
       ? `${booking.latitude},${booking.longitude}`
       : booking.fullAddress || '',
-    pinnedLocation: getGoogleMapsSearchUrl({
+    pinnedLocation: getMapboxSearchUrl({
       latitude: booking.latitude,
       longitude: booking.longitude,
       fullAddress: booking.fullAddress,
@@ -236,6 +354,7 @@ function bookingToForm(booking) {
     longitude: booking.longitude || '',
     preferredDate: booking.preferredDate || '',
     preferredTime: booking.preferredTime ? String(booking.preferredTime).slice(0, 5) : '',
+    paymentMethod: booking.paymentMethod || 'CASH',
   }
 }
 
@@ -259,7 +378,7 @@ function getPublicEntryView() {
   return pathname.startsWith('/phoneRepairAdmin') ? 'staff-landing' : 'landing'
 }
 
-function App({ initialView, initialModule, initialPath, initialBookings = [], initialTechnicians = [] } = {}) {
+function App({ initialView, initialModule, initialPath, initialBookings = [], initialTechnicians = [], initialConfirmationModal = null, initialActionModal = null } = {}) {
   const [session, setSession] = useState(getStoredSession)
   const [view, setView] = useState(() => getInitialView(initialView, session, initialPath))
   const [loginForm, setLoginForm] = useState(initialLoginForm)
@@ -274,7 +393,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   const [selectedBooking, setSelectedBooking] = useState(initialBookings[0] || null)
   const [activeModule, setActiveModule] = useState(initialModule || 'dashboard')
   const [message, setMessage] = useState(null)
-  const [actionModal, setActionModal] = useState(null)
+  const [actionModal, setActionModal] = useState(initialActionModal)
   const [loading, setLoading] = useState(false)
   const [locationLoading, setLocationLoading] = useState(false)
   const [locationSuggestions, setLocationSuggestions] = useState([])
@@ -284,9 +403,30 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   const sessionRole = getSessionRole(session)
 
   const customerName = useMemo(() => {
-    if (!customer) return 'Customer'
-    return [customer.firstName, customer.lastName].filter(Boolean).join(' ')
+    return getCustomerName(customer)
   }, [customer])
+  const customerInitials = useMemo(() => getCustomerInitials(customerName), [customerName])
+
+  const resetSessionState = useCallback(() => {
+    setSession(null)
+    setBookings([])
+    setSelectedBooking(null)
+    setLoginForm(initialLoginForm)
+    setRoleLoginForms(initialRoleLoginForms)
+    setView(getPublicEntryView())
+  }, [])
+
+  const handleExpiredSession = useCallback(() => {
+    resetSessionState()
+    setActionModal({ type: 'error', title: 'Session Expired', text: 'Your session expired. Please log in again.' })
+  }, [resetSessionState])
+
+  const handleAuthenticatedError = useCallback((error) => {
+    if (!isUnauthorizedError(error)) return false
+
+    handleExpiredSession()
+    return true
+  }, [handleExpiredSession])
 
   useEffect(() => {
     if (session) {
@@ -298,12 +438,30 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   }, [session])
 
   useEffect(() => {
+    if (!session) return undefined
+
+    if (isSessionExpired(session)) {
+      const expiredTimer = globalThis.setTimeout(handleExpiredSession, 0)
+      return () => globalThis.clearTimeout(expiredTimer)
+    }
+
+    const expiryDelay = getSessionExpiryDelay(session)
+    if (expiryDelay === null) return undefined
+
+    const expiryTimer = globalThis.setTimeout(handleExpiredSession, expiryDelay)
+    return () => globalThis.clearTimeout(expiryTimer)
+  }, [activeModule, handleExpiredSession, session, view])
+
+  useEffect(() => {
     if (!token || !customer?.customerId || sessionRole !== 'CUSTOMER') return
 
     getCustomerBookings(customer.customerId, token)
       .then(setBookings)
-      .catch((error) => setMessage({ type: 'error', text: error.message }))
-  }, [customer?.customerId, sessionRole, token])
+      .catch((error) => {
+        if (handleAuthenticatedError(error)) return
+        setMessage({ type: 'error', text: error.message })
+      })
+  }, [customer?.customerId, handleAuthenticatedError, sessionRole, token])
 
   function updateForm(setter) {
     return (event) => {
@@ -318,7 +476,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       if (name === 'mapSearch') {
         const coordinates = parsePinnedLocationCoordinates(value)
         const pinnedLocation = coordinates
-          ? getGoogleMapsSearchUrl({
+          ? getMapboxSearchUrl({
             latitude: coordinates.latitude,
             longitude: coordinates.longitude,
           }, customer)
@@ -337,9 +495,14 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     })
   }
 
+  function showAuthModal(type, title, text) {
+    setActionModal({ type, title, text })
+  }
+
   async function handleLogin(event) {
     event.preventDefault()
     setMessage(null)
+    setActionModal(null)
     setLoading(true)
 
     try {
@@ -349,9 +512,8 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       }
       setSession(response.data)
       setView('dashboard')
-      setMessage({ type: 'success', text: response.message })
     } catch (error) {
-      setMessage({ type: 'error', text: error.message })
+      showAuthModal('error', 'Login Error', error.message)
     } finally {
       setLoading(false)
     }
@@ -360,6 +522,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   async function handleRoleLogin(event, role) {
     event.preventDefault()
     setMessage(null)
+    setActionModal(null)
     setLoading(true)
 
     const expectedRole = role.toUpperCase()
@@ -372,9 +535,8 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       }
       setSession({ ...response.data, activeRole: expectedRole })
       setView('dashboard')
-      setMessage({ type: 'success', text: response.message })
     } catch (error) {
-      setMessage({ type: 'error', text: error.message })
+      showAuthModal('error', 'Login Error', error.message)
     } finally {
       setLoading(false)
     }
@@ -383,9 +545,10 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   async function handleRegister(event) {
     event.preventDefault()
     setMessage(null)
+    setActionModal(null)
 
     if (registerForm.password !== registerForm.confirmPassword) {
-      setMessage({ type: 'error', text: 'Passwords do not match.' })
+      showAuthModal('error', 'Registration Error', 'Passwords do not match.')
       return
     }
 
@@ -403,9 +566,9 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
       setPendingVerification(response.data)
       setView('verify')
-      setMessage({ type: 'success', text: response.message })
+      showAuthModal('success', 'Registration Submitted', response.message)
     } catch (error) {
-      setMessage({ type: 'error', text: error.message })
+      showAuthModal('error', 'Registration Error', error.message)
     } finally {
       setLoading(false)
     }
@@ -414,6 +577,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   async function handleVerifyOtp(event) {
     event.preventDefault()
     setMessage(null)
+    setActionModal(null)
     setLoading(true)
 
     try {
@@ -425,9 +589,9 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       setPendingVerification(null)
       setOtpCode('')
       setView('dashboard')
-      setMessage({ type: 'success', text: response.message })
+      showAuthModal('success', 'Email Verified', response.message)
     } catch (error) {
-      setMessage({ type: 'error', text: error.message })
+      showAuthModal('error', 'Verification Error', error.message)
     } finally {
       setLoading(false)
     }
@@ -436,15 +600,16 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   async function handleForgotPassword(event) {
     event.preventDefault()
     setMessage(null)
+    setActionModal(null)
     setLoading(true)
 
     try {
       const response = await forgotCustomerPassword(forgotForm)
       setResetForm((current) => ({ ...current, email: forgotForm.email }))
       setView('reset-otp')
-      setMessage({ type: 'success', text: response.message })
+      showAuthModal('success', 'OTP Sent', response.message)
     } catch (error) {
-      setMessage({ type: 'error', text: error.message })
+      showAuthModal('error', 'Password Recovery Error', error.message)
     } finally {
       setLoading(false)
     }
@@ -453,9 +618,10 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   async function handleResetPassword(event) {
     event.preventDefault()
     setMessage(null)
+    setActionModal(null)
 
     if (resetForm.newPassword !== resetForm.confirmPassword) {
-      setMessage({ type: 'error', text: 'Passwords do not match.' })
+      showAuthModal('error', 'Reset Password Error', 'Passwords do not match.')
       return
     }
 
@@ -470,9 +636,9 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       setForgotForm(initialForgotForm)
       setResetForm(initialResetForm)
       setView('login')
-      setMessage({ type: 'success', text: `${response.message} You can now log in.` })
+      showAuthModal('success', 'Password Reset', `${response.message} You can now log in.`)
     } catch (error) {
-      setMessage({ type: 'error', text: error.message })
+      showAuthModal('error', 'Reset Password Error', error.message)
     } finally {
       setLoading(false)
     }
@@ -495,6 +661,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       clearBookingFields(setBookingForm, setLocationSuggestions)
       setActionModal({ type: 'success', title: 'Booking Submitted', text: response.message })
     } catch (error) {
+      if (handleAuthenticatedError(error)) return
       setActionModal({ type: 'error', title: 'Booking Error', text: error.message })
     } finally {
       setLoading(false)
@@ -507,6 +674,11 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
     if (!selectedBooking?.bookingId) {
       setActionModal({ type: 'error', title: 'Update Error', text: 'Select a booking before updating.' })
+      return
+    }
+
+    if (!isPendingBooking(selectedBooking)) {
+      setActionModal({ type: 'error', title: 'Update Error', text: 'Only pending bookings can be updated.' })
       return
     }
 
@@ -528,6 +700,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       setActiveModule('booking-details')
       setActionModal({ type: 'success', title: 'Booking Updated', text: response.message })
     } catch (error) {
+      if (handleAuthenticatedError(error)) return
       setActionModal({ type: 'error', title: 'Update Error', text: error.message })
     } finally {
       setLoading(false)
@@ -539,6 +712,11 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
     if (!booking?.bookingId) {
       setActionModal({ type: 'error', title: 'Delete Error', text: 'Select a booking before deleting.' })
+      return
+    }
+
+    if (!isPendingBooking(booking)) {
+      setActionModal({ type: 'error', title: 'Delete Error', text: 'Only pending bookings can be deleted.' })
       return
     }
 
@@ -558,6 +736,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       setActiveModule('my-bookings')
       setActionModal({ type: 'success', title: 'Booking Deleted', text: response.message })
     } catch (error) {
+      if (handleAuthenticatedError(error)) return
       setActionModal({ type: 'error', title: 'Delete Error', text: error.message })
     } finally {
       setLoading(false)
@@ -568,7 +747,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     const pinnedCoordinates = parsePinnedLocationCoordinates(bookingForm.mapSearch)
 
     if (pinnedCoordinates) {
-      const pinnedLocation = getGoogleMapsSearchUrl({
+      const pinnedLocation = getMapboxSearchUrl({
         latitude: pinnedCoordinates.latitude,
         longitude: pinnedCoordinates.longitude,
       }, customer)
@@ -580,14 +759,14 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         longitude: pinnedCoordinates.longitude,
       }))
       setLocationSuggestions([])
-      setMessage({ type: 'success', text: 'Pinned Google Maps coordinates are ready to save.' })
+      setMessage({ type: 'success', text: 'Pinned Mapbox coordinates are ready to save.' })
       return
     }
 
     const query = bookingForm.mapSearch
 
     if (!query) {
-      setMessage({ type: 'error', text: 'Enter a pinned location before searching Google Maps.' })
+      setMessage({ type: 'error', text: 'Enter a pinned location before searching Mapbox.' })
       return
     }
 
@@ -602,7 +781,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       setLocationSuggestions([])
       setMessage({
         type: 'error',
-        text: 'Location was not found. Search a more specific place or paste latitude, longitude from Google Maps.',
+        text: 'Location was not found. Search a more specific place or paste latitude, longitude from Mapbox.',
       })
     } finally {
       setLocationLoading(false)
@@ -613,21 +792,30 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     setBookingForm((current) => ({
       ...current,
       mapSearch: location.address,
-      pinnedLocation: getGoogleMapsSearchUrl(location, customer, false),
+      pinnedLocation: getMapboxSearchUrl(location, customer, false),
       latitude: location.latitude,
       longitude: location.longitude,
     }))
     setMessage({ type: 'success', text: successMessage })
   }
 
+  function pinBookingLocation({ latitude, longitude }) {
+    const nextMapSearch = `${latitude},${longitude}`
+
+    setBookingForm((current) => ({
+      ...current,
+      mapSearch: nextMapSearch,
+      pinnedLocation: getMapboxSearchUrl({ latitude, longitude }, customer, false),
+      latitude,
+      longitude,
+    }))
+    setMessage({ type: 'success', text: 'Pinned Mapbox location updated.' })
+  }
+
   function handleLogout() {
-    setSession(null)
-    setBookings([])
-    setSelectedBooking(null)
-    setLoginForm(initialLoginForm)
-    setRoleLoginForms(initialRoleLoginForms)
-    setView(getPublicEntryView())
-    setMessage({ type: 'success', text: 'You have been logged out.' })
+    resetSessionState()
+    setActionModal(null)
+    setMessage(null)
   }
 
   function handleViewBooking(booking) {
@@ -636,6 +824,11 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   }
 
   function handleEditBooking(booking) {
+    if (!isPendingBooking(booking)) {
+      setActionModal({ type: 'error', title: 'Update Error', text: 'Only pending bookings can be updated.' })
+      return
+    }
+
     setSelectedBooking(booking)
     setBookingForm(bookingToForm(booking))
     setLocationSuggestions([])
@@ -643,11 +836,11 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   }
 
   if (session && view === 'dashboard' && sessionRole === 'ADMIN') {
-    return <RoleDashboard initialModule={initialModule} initialTechnicians={initialTechnicians} role="admin" session={session} message={message} onLogout={handleLogout} />
+    return <RoleDashboard initialConfirmationModal={initialConfirmationModal} initialModule={initialModule} initialRepairRequests={initialBookings} initialTechnicians={initialTechnicians} role="admin" session={session} message={message} onLogout={handleLogout} onSessionExpired={handleExpiredSession} />
   }
 
   if (session && view === 'dashboard' && sessionRole === 'TECHNICIAN') {
-    return <RoleDashboard initialModule={initialModule} initialTechnicians={initialTechnicians} role="technician" session={session} message={message} onLogout={handleLogout} />
+    return <RoleDashboard initialConfirmationModal={initialConfirmationModal} initialModule={initialModule} initialRepairRequests={initialBookings} initialTechnicians={initialTechnicians} role="technician" session={session} message={message} onLogout={handleLogout} onSessionExpired={handleExpiredSession} />
   }
 
   if (session && view === 'dashboard') {
@@ -655,14 +848,13 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       <div className="app">
         <aside className="sidebar">
           <div className="brand">
-            <div className="logo">C</div>
-            <span>Customer</span>
+            <div className="logo">{customerInitials}</div>
+            <span>{customerName}</span>
           </div>
           <nav className="menu">
             <button className={activeModule === 'dashboard' ? 'active' : ''} type="button" onClick={() => setActiveModule('dashboard')}>Dashboard</button>
             <button className={activeModule === 'book-repair' ? 'active' : ''} type="button" onClick={() => setActiveModule('book-repair')}>Book Repair</button>
             <button className={activeModule === 'my-bookings' ? 'active' : ''} type="button" onClick={() => setActiveModule('my-bookings')}>My Bookings</button>
-            <button className={activeModule === 'payment' ? 'active' : ''} type="button" onClick={() => setActiveModule('payment')}>Payment</button>
             <button className={activeModule === 'feedback' ? 'active' : ''} type="button" onClick={() => setActiveModule('feedback')}>Feedback</button>
             <button className={activeModule === 'profile' ? 'active' : ''} type="button" onClick={() => setActiveModule('profile')}>Profile</button>
           </nav>
@@ -687,6 +879,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
               loading={loading}
               onChange={updateBookingForm}
               onClear={() => clearBookingFields(setBookingForm, setLocationSuggestions)}
+              onPinLocation={pinBookingLocation}
               onSearchLocation={handleSearchBookingLocation}
               onSelectLocation={selectLocationSuggestion}
               onSubmit={handleCreateBooking}
@@ -707,6 +900,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
               }}
               onChange={updateBookingForm}
               onClear={() => clearBookingFields(setBookingForm, setLocationSuggestions)}
+              onPinLocation={pinBookingLocation}
               onSearchLocation={handleSearchBookingLocation}
               onSelectLocation={selectLocationSuggestion}
               onSubmit={handleUpdateBooking}
@@ -728,8 +922,6 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
               onBack={() => setActiveModule('my-bookings')}
             />
           )}
-
-          {activeModule === 'payment' && <PaymentPage />}
 
           {activeModule === 'feedback' && <FeedbackPage />}
 
@@ -766,13 +958,44 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     )
   }
 
+  if (view === 'admin-login' || view === 'technician-login') {
+    const role = view === 'admin-login' ? 'admin' : 'technician'
+
+    return (
+      <main className="login-page staff-login-page">
+        <AuthIntro view={view} />
+
+        <section className="right-panel">
+          <RoleLoginForm
+            role={role}
+            form={roleLoginForms[role]}
+            loading={loading}
+            onBack={() => setView('staff-landing')}
+            onChange={(event) => {
+              const { name, value } = event.target
+              setRoleLoginForms((current) => ({
+                ...current,
+                [role]: { ...current[role], [name]: value },
+              }))
+            }}
+            onSubmit={(event) => handleRoleLogin(event, role)}
+          />
+        </section>
+        {actionModal && (
+          <ActionModal
+            modal={actionModal}
+            onClose={() => setActionModal(null)}
+          />
+        )}
+      </main>
+    )
+  }
+
   return (
-    <main className="login-page">
+    <main className="login-page customer-login-page">
       <AuthIntro view={view} />
 
       <section className="right-panel">
-        {message && <StatusMessage message={message} />}
-
         {view === 'login' && (
           <form className="form-card" onSubmit={handleLogin}>
             <span className="role-badge">Home Service Login</span>
@@ -819,40 +1042,6 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
               </button>
             </div>
           </form>
-        )}
-
-        {view === 'admin-login' && (
-          <RoleLoginForm
-            role="admin"
-            form={roleLoginForms.admin}
-            loading={loading}
-            onChange={(event) => {
-              const { name, value } = event.target
-              setRoleLoginForms((current) => ({
-                ...current,
-                admin: { ...current.admin, [name]: value },
-              }))
-            }}
-            onSubmit={(event) => handleRoleLogin(event, 'admin')}
-            onCustomerLogin={() => setView('login')}
-          />
-        )}
-
-        {view === 'technician-login' && (
-          <RoleLoginForm
-            role="technician"
-            form={roleLoginForms.technician}
-            loading={loading}
-            onChange={(event) => {
-              const { name, value } = event.target
-              setRoleLoginForms((current) => ({
-                ...current,
-                technician: { ...current.technician, [name]: value },
-              }))
-            }}
-            onSubmit={(event) => handleRoleLogin(event, 'technician')}
-            onCustomerLogin={() => setView('login')}
-          />
         )}
 
         {view === 'forgot' && (
@@ -940,7 +1129,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         )}
 
         {view === 'register' && (
-          <form className="form-card" onSubmit={handleRegister}>
+          <form className="form-card register-card" onSubmit={handleRegister}>
             <span className="role-badge">Customer Registration</span>
             <h2>Sign Up</h2>
             <p>Fill out the form to create your account.</p>
@@ -1006,7 +1195,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
               required
             />
 
-            <button type="submit" disabled={loading}>
+            <button className="register-submit" type="submit" disabled={loading}>
               {loading ? 'Creating Account...' : 'Create Account'}
             </button>
 
@@ -1020,7 +1209,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         )}
 
         {view === 'verify' && (
-          <form className="form-card" onSubmit={handleVerifyOtp}>
+          <form className="form-card verify-card" onSubmit={handleVerifyOtp}>
             <span className="role-badge">Email Verification</span>
             <h2>Verify OTP</h2>
             <p>
@@ -1037,7 +1226,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
               required
             />
 
-            <button type="submit" disabled={loading}>
+            <button className="verify-submit" type="submit" disabled={loading}>
               {loading ? 'Verifying...' : 'Verify and Continue'}
             </button>
 
@@ -1050,6 +1239,12 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
           </form>
         )}
       </section>
+      {actionModal && (
+        <ActionModal
+          modal={actionModal}
+          onClose={() => setActionModal(null)}
+        />
+      )}
     </main>
   )
 }
@@ -1059,10 +1254,7 @@ function LandingPage({ onLogin, onRegister }) {
     <main className="landing-body">
       <header className="landing-nav">
         <div className="landing-brand">
-          <div className="landing-logo" aria-hidden="true">
-            <span className="logo-phone" />
-            <span className="logo-spark" />
-          </div>
+          <BrandLogo />
           <span>Phone Repair Home Service</span>
         </div>
 
@@ -1223,7 +1415,7 @@ function StaffLandingPage({ onAdminLogin, onTechnicianLogin }) {
     <main className="landing-body staff-landing">
       <header className="landing-nav">
         <div className="landing-brand">
-          <div className="landing-logo">S</div>
+          <BrandLogo />
           <span>Phone Repair Staff</span>
         </div>
 
@@ -1264,7 +1456,13 @@ function StaffLandingPage({ onAdminLogin, onTechnicianLogin }) {
   )
 }
 
-function RoleLoginForm({ role, form, loading, onChange, onSubmit, onCustomerLogin }) {
+function BrandLogo() {
+  return (
+    <img className="landing-logo" src={logoUrl} alt="" aria-hidden="true" />
+  )
+}
+
+function RoleLoginForm({ role, form, loading, onBack, onChange, onSubmit }) {
   const isAdmin = role === 'admin'
   const title = isAdmin ? 'Admin Login' : 'Technician Login'
 
@@ -1297,34 +1495,42 @@ function RoleLoginForm({ role, form, loading, onChange, onSubmit, onCustomerLogi
         required
       />
 
-      <button type="submit" disabled={loading}>
+      <button className="role-login-submit" type="submit" disabled={loading}>
         {loading ? 'Logging in...' : title}
       </button>
 
-      <div className="secondary-link">
-        Customer account?{' '}
-        <button type="button" onClick={onCustomerLogin}>
-          Back to customer login
+      <div className="role-back-action">
+        <button type="button" onClick={onBack}>
+          Back
         </button>
       </div>
     </form>
   )
 }
 
-function RoleDashboard({ initialModule, initialTechnicians, role, session, message, onLogout }) {
+function RoleDashboard({ initialConfirmationModal = null, initialModule, initialRepairRequests = [], initialTechnicians, role, session, message, onLogout, onSessionExpired }) {
   const isAdmin = role === 'admin'
   const [activeModule, setActiveModule] = useState(initialModule || 'dashboard')
+  const [repairRequests, setRepairRequests] = useState(initialRepairRequests)
+  const [repairRequestsLoading, setRepairRequestsLoading] = useState(isAdmin && initialRepairRequests.length === 0)
+  const [selectedRepairRequest, setSelectedRepairRequest] = useState(initialRepairRequests[0] || null)
+  const [assignTechnicianForm, setAssignTechnicianForm] = useState(initialAssignTechnicianForm)
   const [technicians, setTechnicians] = useState(initialTechnicians || [])
   const [technicianForm, setTechnicianForm] = useState(initialTechnicianForm)
   const [selectedTechnician, setSelectedTechnician] = useState(null)
   const [technicianMode, setTechnicianMode] = useState('list')
   const [technicianMessage, setTechnicianMessage] = useState(null)
+  const [technicianBookings, setTechnicianBookings] = useState(isAdmin ? [] : initialRepairRequests)
+  const [technicianBookingsLoading, setTechnicianBookingsLoading] = useState(!isAdmin && initialRepairRequests.length === 0 && Boolean(session?.technician?.technicianId))
+  const [selectedTechnicianBooking, setSelectedTechnicianBooking] = useState(isAdmin ? null : initialRepairRequests[0] || null)
+  const [actionModal, setActionModal] = useState(null)
+  const [confirmationModal, setConfirmationModal] = useState(initialConfirmationModal)
   const modules = isAdmin
     ? ['dashboard', 'repair-requests', 'assign-technician', 'technicians', 'payments', 'reports']
-    : ['dashboard', 'assigned-jobs', 'customer-details', 'navigation', 'repair-report', 'status']
+    : ['dashboard', 'assigned-jobs', 'navigation', 'repair-report', 'status']
   const labels = {
     dashboard: 'Dashboard',
-    'repair-requests': 'Repair Requests',
+    'repair-requests': 'Repair Request',
     'assign-technician': 'Assign Technician',
     technicians: 'Technicians',
     payments: 'Payments',
@@ -1337,12 +1543,139 @@ function RoleDashboard({ initialModule, initialTechnicians, role, session, messa
   }
 
   useEffect(() => {
+    if (!session) return undefined
+
+    if (isSessionExpired(session)) {
+      const expiredTimer = globalThis.setTimeout(onSessionExpired, 0)
+      return () => globalThis.clearTimeout(expiredTimer)
+    }
+
+    const expiryDelay = getSessionExpiryDelay(session)
+    if (expiryDelay === null) return undefined
+
+    const expiryTimer = globalThis.setTimeout(onSessionExpired, expiryDelay)
+    return () => globalThis.clearTimeout(expiryTimer)
+  }, [activeModule, onSessionExpired, session])
+
+  const handleRoleAuthenticatedError = useCallback((error) => {
+    if (!isUnauthorizedError(error)) return false
+
+    onSessionExpired()
+    return true
+  }, [onSessionExpired])
+
+  useEffect(() => {
     if (!isAdmin || !session?.token) return
 
     getTechnicians(session.token)
       .then(setTechnicians)
-      .catch((error) => setTechnicianMessage({ type: 'error', text: error.message }))
-  }, [isAdmin, session?.token])
+      .catch((error) => {
+        if (handleRoleAuthenticatedError(error)) return
+        setTechnicianMessage({ type: 'error', text: error.message })
+      })
+  }, [handleRoleAuthenticatedError, isAdmin, session?.token])
+
+  useEffect(() => {
+    if (!isAdmin || !session?.token) return
+
+    getAllBookings(session.token)
+      .then(setRepairRequests)
+      .catch((error) => {
+        if (handleRoleAuthenticatedError(error)) return
+        setTechnicianMessage({ type: 'error', text: error.message })
+      })
+      .finally(() => setRepairRequestsLoading(false))
+  }, [handleRoleAuthenticatedError, isAdmin, session?.token])
+
+  useEffect(() => {
+    const technicianId = session?.technician?.technicianId
+    if (isAdmin || !session?.token || !technicianId) {
+      return
+    }
+
+    getTechnicianBookings(technicianId, session.token)
+      .then((bookings) => {
+        setTechnicianBookings(bookings)
+        setSelectedTechnicianBooking((current) => {
+          if (current && bookings.some((booking) => booking.bookingId === current.bookingId)) {
+            return bookings.find((booking) => booking.bookingId === current.bookingId)
+          }
+
+          return bookings[0] || null
+        })
+      })
+      .catch((error) => {
+        if (handleRoleAuthenticatedError(error)) return
+        setTechnicianMessage({ type: 'error', text: error.message })
+      })
+      .finally(() => setTechnicianBookingsLoading(false))
+  }, [handleRoleAuthenticatedError, isAdmin, session?.technician?.technicianId, session?.token])
+
+  function handleViewRepairRequest(request) {
+    setSelectedRepairRequest(request)
+    setActiveModule('repair-request-details')
+  }
+
+  async function handleAssignTechnician(payload) {
+    setTechnicianMessage(null)
+    if (!payload.bookingId) {
+      setActionModal({ type: 'error', title: 'Assignment Error', text: 'Select a booking before assigning a technician.' })
+      return
+    }
+
+    try {
+      const response = await assignTechnicianToBooking(payload.bookingId, {
+        technicianId: payload.technicianId,
+        assignedSchedule: payload.assignedSchedule,
+        adminNotes: payload.adminNotes,
+      }, session.token)
+      setRepairRequests((current) => current.map((request) => (
+        request.bookingId === payload.bookingId ? response.data : request
+      )))
+      setSelectedRepairRequest(response.data)
+      setAssignTechnicianForm(initialAssignTechnicianForm)
+      setActionModal({ type: 'success', title: 'Technician Assigned', text: response.message })
+    } catch (error) {
+      if (handleRoleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Assignment Error', text: error.message })
+    }
+  }
+
+  function handleRepairRequestStatusChange(request, bookingStatus) {
+    if (!request?.bookingId) {
+      setActionModal({ type: 'error', title: 'Status Error', text: 'Select a repair request before updating status.' })
+      return
+    }
+
+    const statusLabel = formatServiceName(bookingStatus)
+    setConfirmationModal({
+      bookingStatus,
+      request,
+      title: `Are you sure to ${statusLabel.toLowerCase()} this request?`,
+      text: `${request.bookingReference || request.bookingId} will be marked as ${statusLabel}.`,
+    })
+  }
+
+  async function confirmRepairRequestStatusChange() {
+    if (!confirmationModal?.request?.bookingId) return
+
+    const { bookingStatus, request } = confirmationModal
+    const statusLabel = formatServiceName(bookingStatus)
+    setConfirmationModal(null)
+    setTechnicianMessage(null)
+
+    try {
+      const response = await updateBookingStatus(request.bookingId, bookingStatus, session.token)
+      setRepairRequests((current) => current.map((item) => (
+        item.bookingId === request.bookingId ? response.data : item
+      )))
+      setSelectedRepairRequest(response.data)
+      setActionModal({ type: 'success', title: `Request ${statusLabel}`, text: response.message })
+    } catch (error) {
+      if (handleRoleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Status Error', text: error.message })
+    }
+  }
 
   async function handleAddTechnician(technician) {
     setTechnicianMessage(null)
@@ -1351,14 +1684,18 @@ function RoleDashboard({ initialModule, initialTechnicians, role, session, messa
       setTechnicians((current) => [response.data, ...current])
       setTechnicianForm(initialTechnicianForm)
       setTechnicianMode('list')
-      setTechnicianMessage({ type: 'success', text: response.message })
+      setActionModal({ type: 'success', title: 'Technician Added', text: response.message })
     } catch (error) {
-      setTechnicianMessage({ type: 'error', text: error.message })
+      if (handleRoleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Add Error', text: error.message })
     }
   }
 
   async function handleUpdateTechnician(technician) {
-    if (!selectedTechnician?.technicianId) return
+    if (!selectedTechnician?.technicianId) {
+      setActionModal({ type: 'error', title: 'Update Error', text: 'Select a technician before updating.' })
+      return
+    }
 
     setTechnicianMessage(null)
     try {
@@ -1369,14 +1706,18 @@ function RoleDashboard({ initialModule, initialTechnicians, role, session, messa
       setSelectedTechnician(response.data)
       setTechnicianForm(initialTechnicianForm)
       setTechnicianMode('view')
-      setTechnicianMessage({ type: 'success', text: response.message })
+      setActionModal({ type: 'success', title: 'Technician Updated', text: response.message })
     } catch (error) {
-      setTechnicianMessage({ type: 'error', text: error.message })
+      if (handleRoleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Update Error', text: error.message })
     }
   }
 
   async function handleDeleteTechnician(technician) {
-    if (!technician?.technicianId) return
+    if (!technician?.technicianId) {
+      setActionModal({ type: 'error', title: 'Delete Error', text: 'Select a technician before deleting.' })
+      return
+    }
 
     const confirmed = typeof globalThis.confirm === 'function'
       ? globalThis.confirm(`Delete technician ${getTechnicianName(technician)}?`)
@@ -1389,10 +1730,81 @@ function RoleDashboard({ initialModule, initialTechnicians, role, session, messa
       setTechnicians((current) => current.filter((item) => item.technicianId !== technician.technicianId))
       setSelectedTechnician(null)
       setTechnicianMode('list')
-      setTechnicianMessage({ type: 'success', text: response.message })
+      setActionModal({ type: 'success', title: 'Technician Deleted', text: response.message })
     } catch (error) {
-      setTechnicianMessage({ type: 'error', text: error.message })
+      if (handleRoleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Delete Error', text: error.message })
     }
+  }
+
+  function handleViewTechnicianBooking(booking) {
+    setSelectedTechnicianBooking(booking)
+    setActiveModule('customer-details')
+  }
+
+  function handleTechnicianStatusChange(booking, bookingStatus) {
+    if (!booking?.bookingId) {
+      setActionModal({ type: 'error', title: 'Status Error', text: 'Select an assigned job before updating status.' })
+      return
+    }
+
+    const statusLabel = formatServiceName(bookingStatus)
+    setConfirmationModal({
+      bookingStatus,
+      request: booking,
+      source: 'technician',
+      title: `Are you sure to mark this job as ${statusLabel}?`,
+      text: `${booking.bookingReference || booking.bookingId} will be marked as ${statusLabel}.`,
+    })
+  }
+
+  async function confirmTechnicianStatusChange(modal) {
+    const { bookingStatus, request } = modal
+    const statusLabel = formatServiceName(bookingStatus)
+    setConfirmationModal(null)
+    setTechnicianMessage(null)
+
+    try {
+      const response = await updateBookingStatus(request.bookingId, bookingStatus, session.token)
+      setTechnicianBookings((current) => current.map((item) => (
+        item.bookingId === request.bookingId ? response.data : item
+      )))
+      setSelectedTechnicianBooking(response.data)
+      setActionModal({ type: 'success', title: `Job ${statusLabel}`, text: response.message })
+    } catch (error) {
+      if (handleRoleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Status Error', text: error.message })
+    }
+  }
+
+  async function handleRepairReportSubmit(report) {
+    if (!selectedTechnicianBooking?.bookingId) {
+      setActionModal({ type: 'error', title: 'Report Error', text: 'Select an assigned job before submitting a repair report.' })
+      return
+    }
+
+    if (String(selectedTechnicianBooking.bookingStatus || '').toUpperCase() !== 'ON_THE_WAY') {
+      setActionModal({ type: 'error', title: 'Report Error', text: 'Mark the job as going to the customer house before completing it.' })
+      return
+    }
+
+    if (!report.diagnosis.trim() || !report.repairNotes.trim() || !report.partsReplaced.trim() || !report.serviceCost.trim()) {
+      setActionModal({ type: 'error', title: 'Validation Error', text: 'Diagnosis, repair notes, parts replaced, and service cost are required.' })
+      return
+    }
+
+    handleTechnicianStatusChange(selectedTechnicianBooking, 'COMPLETED')
+  }
+
+  function confirmRoleStatusChange() {
+    if (!confirmationModal?.request?.bookingId) return
+
+    if (confirmationModal.source === 'technician') {
+      confirmTechnicianStatusChange(confirmationModal)
+      return
+    }
+
+    confirmRepairRequestStatusChange()
   }
 
   return (
@@ -1425,7 +1837,11 @@ function RoleDashboard({ initialModule, initialTechnicians, role, session, messa
         {isAdmin ? (
           <AdminModule
             module={activeModule}
+            assignTechnicianForm={assignTechnicianForm}
             email={session.email}
+            repairRequests={repairRequests}
+            repairRequestsLoading={repairRequestsLoading}
+            selectedRepairRequest={selectedRepairRequest}
             selectedTechnician={selectedTechnician}
             setSelectedTechnician={setSelectedTechnician}
             setTechnicianForm={setTechnicianForm}
@@ -1434,20 +1850,54 @@ function RoleDashboard({ initialModule, initialTechnicians, role, session, messa
             technicianMode={technicianMode}
             technicians={technicians}
             onAddTechnician={handleAddTechnician}
+            onAssignTechnician={handleAssignTechnician}
             onDeleteTechnician={handleDeleteTechnician}
+            onRepairRequestStatusChange={handleRepairRequestStatusChange}
+            onShowActionModal={setActionModal}
+            onViewRepairRequest={handleViewRepairRequest}
+            onBackToRepairRequests={() => setActiveModule('repair-requests')}
+            setAssignTechnicianForm={setAssignTechnicianForm}
             onUpdateTechnician={handleUpdateTechnician}
           />
         ) : (
-          <TechnicianModule module={activeModule} technician={session.technician} email={session.email} />
+          <TechnicianModule
+            module={activeModule}
+            bookings={technicianBookings}
+            bookingsLoading={technicianBookingsLoading}
+            email={session.email}
+            selectedBooking={selectedTechnicianBooking}
+            technician={session.technician}
+            onRepairReportSubmit={handleRepairReportSubmit}
+            onSelectBooking={setSelectedTechnicianBooking}
+            onStatusChange={handleTechnicianStatusChange}
+            onViewBooking={handleViewTechnicianBooking}
+          />
         )}
       </main>
+      {actionModal && (
+        <ActionModal
+          modal={actionModal}
+          onClose={() => setActionModal(null)}
+        />
+      )}
+      {confirmationModal && (
+        <ConfirmationModal
+          modal={confirmationModal}
+          onCancel={() => setConfirmationModal(null)}
+          onConfirm={confirmRoleStatusChange}
+        />
+      )}
     </div>
   )
 }
 
 function AdminModule({
   module,
+  assignTechnicianForm,
   email,
+  repairRequests,
+  repairRequestsLoading,
+  selectedRepairRequest,
   selectedTechnician,
   setSelectedTechnician,
   setTechnicianForm,
@@ -1456,18 +1906,87 @@ function AdminModule({
   technicianMode,
   technicians,
   onAddTechnician,
+  onAssignTechnician,
   onDeleteTechnician,
+  onRepairRequestStatusChange,
+  onShowActionModal,
+  onBackToRepairRequests,
+  onViewRepairRequest,
+  setAssignTechnicianForm,
   onUpdateTechnician,
 }) {
+  if (module === 'repair-request-details') {
+    return (
+      <AdminRepairRequestDetailsPage
+        request={selectedRepairRequest}
+        onBack={onBackToRepairRequests}
+      />
+    )
+  }
+
   if (module === 'repair-requests') {
+    const pendingRequests = getPendingRepairRequests(repairRequests)
+
     return (
       <>
-        <PageHeader title="Repair Requests" copy="Repair Requests module design for the admin user." />
+        <PageHeader title="Repair Request" copy="Review pending repair requests from all customers." />
         <div className="card table-card">
-          <h2>Incoming Repair Requests</h2>
+          <div className="table-card-header">
+            <div>
+              <h2>Pending Repair Request</h2>
+              <p>{pendingRequests.length} pending request{pendingRequests.length === 1 ? '' : 's'} found.</p>
+            </div>
+          </div>
           <table>
-            <thead><tr><th>Ref</th><th>Customer</th><th>Device</th><th>Issue</th><th>Location</th><th>Status</th><th>Action</th></tr></thead>
-            <tbody><tr><td>BK-20260609020000</td><td>Mary Escartin</td><td>iPhone</td><td>Screen Damage</td><td>General Trias</td><td><span className="badge pending">Pending</span></td><td><button className="btn table-action" type="button">Review</button></td></tr></tbody>
+            <thead><tr><th>Reference</th><th>Customer</th><th>Contact</th><th>Device</th><th>Issue</th><th>Preferred Date and Time</th><th>Address</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {repairRequestsLoading ? (
+                <tr><td colSpan="9">Loading pending requests...</td></tr>
+              ) : pendingRequests.length > 0 ? pendingRequests.map((request) => (
+                <tr key={request.bookingId || request.bookingReference}>
+                  <td>
+                    <button
+                      className="reference-link"
+                      type="button"
+                      onClick={() => onViewRepairRequest(request)}
+                    >
+                      {request.bookingReference || 'No reference'}
+                    </button>
+                  </td>
+                  <td>{request.customerName || request.customerId || 'Customer'}</td>
+                  <td>{request.customerContactNumber || 'Not available'}</td>
+                  <td>{[request.deviceBrand, request.deviceModel].filter(Boolean).join(' ') || 'Not set'}</td>
+                  <td>{formatServiceName(request.repairCategory)}</td>
+                  <td>{formatPreferredSchedule(request)}</td>
+                  <td className="wrap-cell">{request.fullAddress || 'Not set'}</td>
+                  <td><span className={`badge ${statusClass(request.bookingStatus)}`}>{formatServiceName(request.bookingStatus || 'PENDING')}</span></td>
+                  <td>
+                    <div className="table-actions">
+                      <button
+                        className="icon-action approve"
+                        type="button"
+                        aria-label={`Approve request ${request.bookingReference}`}
+                        title="Approve request"
+                        onClick={() => onRepairRequestStatusChange(request, 'APPROVED')}
+                      >
+                        <CheckIcon />
+                      </button>
+                      <button
+                        className="icon-action danger"
+                        type="button"
+                        aria-label={`Cancel request ${request.bookingReference}`}
+                        title="Cancel request"
+                        onClick={() => onRepairRequestStatusChange(request, 'CANCELLED')}
+                      >
+                        X
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )) : (
+                <tr><td colSpan="9">No pending repair requests.</td></tr>
+              )}
+            </tbody>
           </table>
         </div>
       </>
@@ -1475,31 +1994,126 @@ function AdminModule({
   }
 
   if (module === 'assign-technician') {
+    const assignableRequests = getAssignableRepairRequests(repairRequests)
+    const selectedRequest = assignableRequests.find((request) => request.bookingId === assignTechnicianForm.bookingId) || assignableRequests[0] || null
+    const availableTechnicians = selectedRequest
+      ? technicians.filter((technician) => isTechnicianAvailableForBooking(technician, selectedRequest))
+      : []
+    const selectedTechnician = availableTechnicians.find((technician) => technician.technicianId === assignTechnicianForm.technicianId) || null
+    const assignedSchedule = assignTechnicianForm.assignedSchedule || getBookingPreferredDateTimeLocal(selectedRequest)
+
+    function updateAssignForm(event) {
+      const { name, value } = event.target
+      setAssignTechnicianForm((current) => ({
+        ...current,
+        [name]: value,
+        ...(name === 'bookingId' ? { assignedSchedule: '', technicianId: '' } : {}),
+      }))
+    }
+
+    function submitAssignment(event) {
+      event.preventDefault()
+      const bookingId = assignTechnicianForm.bookingId || selectedRequest?.bookingId || ''
+
+      if (!bookingId) {
+        onAssignTechnician({ ...assignTechnicianForm, bookingId })
+        return
+      }
+
+      onAssignTechnician({
+        ...assignTechnicianForm,
+        assignedSchedule,
+        bookingId,
+      })
+    }
+
     return (
       <>
-        <PageHeader title="Assign Technician" copy="Assign Technician module design for the admin user." />
+        <PageHeader title="Assign Technician" copy="Assign an available technician to a pending repair request." />
         <section className="grid-2">
-          <div className="card">
+          <form className="card" onSubmit={submitAssignment}>
             <h2>Assign Technician</h2>
-            <label>Booking Reference</label><select><option>BK-20260609020000 - Mary Escartin - Screen Damage</option></select>
-            <label>Available Technician</label>
-            <select>
-              {technicians.map((technician) => (
-                <option key={technician.technicianId}>
-                  {getTechnicianName(technician)} - {technician.area} - {formatTechnicianSchedule(technician)}
-                </option>
-              ))}
-            </select>
-            <label>Schedule</label><input type="datetime-local" />
-            <label>Admin Notes</label><textarea placeholder="Bring iPhone LCD replacement..." />
-            <div className="actions"><button className="btn" type="button">Assign Technician</button></div>
-          </div>
+            <div className="form-group">
+              <label htmlFor="assignBookingId">Booking Reference</label>
+              <select
+                id="assignBookingId"
+                name="bookingId"
+                value={assignTechnicianForm.bookingId || selectedRequest?.bookingId || ''}
+                onChange={updateAssignForm}
+                required
+              >
+                {assignableRequests.length === 0 ? (
+                  <option value="">No approved request available</option>
+                ) : assignableRequests.map((request) => (
+                  <option key={request.bookingId} value={request.bookingId}>
+                    {request.bookingReference || 'No reference'}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-group">
+              <label htmlFor="assignTechnicianId">Available Technician</label>
+              <select
+                id="assignTechnicianId"
+                name="technicianId"
+                value={assignTechnicianForm.technicianId}
+                onChange={updateAssignForm}
+                required
+              >
+                <option value="">Select technician</option>
+                {selectedRequest && availableTechnicians.length === 0 && (
+                  <option value="">No technician available for preferred time</option>
+                )}
+                {availableTechnicians.map((technician) => (
+                  <option key={technician.technicianId} value={technician.technicianId}>
+                    {getTechnicianName(technician)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Field
+              label="Assigned Schedule"
+              name="assignedSchedule"
+              type="datetime-local"
+              value={assignedSchedule}
+              onChange={updateAssignForm}
+              readOnly
+              required
+            />
+            <div className="form-group">
+              <label htmlFor="adminNotes">Admin Notes</label>
+              <textarea
+                id="adminNotes"
+                name="adminNotes"
+                maxLength="500"
+                onChange={updateAssignForm}
+                placeholder="Bring needed parts and confirm customer availability."
+                value={assignTechnicianForm.adminNotes}
+              />
+            </div>
+            <div className="actions">
+              <button className="btn" disabled={!selectedRequest || availableTechnicians.length === 0} type="submit">Assign Technician</button>
+            </div>
+          </form>
           <div className="card">
             <h2>Request Preview</h2>
-            <p><b>Customer:</b> Mary Escartin</p>
-            <p><b>Device:</b> iPhone</p>
-            <p><b>Issue:</b> Screen Damage</p>
-            <p><b>Location:</b> General Trias</p>
+            {selectedRequest ? (
+              <>
+                <p><b>Reference:</b> {selectedRequest.bookingReference}</p>
+                <p><b>Customer:</b> {selectedRequest.customerName || selectedRequest.customerId || 'Customer'}</p>
+                <p><b>Device:</b> {[selectedRequest.deviceBrand, selectedRequest.deviceModel].filter(Boolean).join(' ') || 'Not set'}</p>
+                <p><b>Issue:</b> {formatServiceName(selectedRequest.repairCategory)}</p>
+                <p><b>Preferred:</b> {formatPreferredSchedule(selectedRequest)}</p>
+                <p><b>Location:</b> {selectedRequest.fullAddress || 'Not set'}</p>
+                <p><b>Available Technicians:</b> {availableTechnicians.length}</p>
+                {selectedTechnician && (
+                  <p><b>Technician Hours:</b> {formatTechnicianSchedule(selectedTechnician)}</p>
+                )}
+                <GoogleMapPreview title="Customer Location" bookingForm={selectedRequest} />
+              </>
+            ) : (
+              <p>No approved request available for assignment.</p>
+            )}
           </div>
         </section>
       </>
@@ -1518,6 +2132,7 @@ function AdminModule({
         technicians={technicians}
         onAddTechnician={onAddTechnician}
         onDeleteTechnician={onDeleteTechnician}
+        onShowActionModal={onShowActionModal}
         onUpdateTechnician={onUpdateTechnician}
       />
     )
@@ -1553,15 +2168,15 @@ function AdminModule({
   return (
     <>
       <PageHeader title="Dashboard" copy={`Dashboard module design for the admin user. Signed in as ${email || 'admin user'}.`} />
-      <section className="grid-4 mb">
-        <div className="card stat"><strong>48</strong><span>Total Bookings</span></div>
-        <div className="card stat"><strong>12</strong><span>Pending Requests</span></div>
-        <div className="card stat"><strong>8</strong><span>Available Technicians</span></div>
-        <div className="card stat"><strong>PHP 76K</strong><span>Payments</span></div>
+      <section className="admin-stats-grid mb">
+        <div className="card stat admin-stat"><span>Total Bookings</span><strong>48</strong></div>
+        <div className="card stat admin-stat"><span>Pending Requests</span><strong>12</strong></div>
+        <div className="card stat admin-stat"><span>Available Technicians</span><strong>8</strong></div>
+        <div className="card stat admin-stat"><span>Payments</span><strong>PHP 76K</strong></div>
       </section>
-      <section className="grid-2">
-        <div className="card"><h2>Booking Analytics</h2><div className="chart">Monthly Booking Chart</div></div>
-        <div className="card"><h2>System Overview</h2><div className="timeline"><div className="step"><h3>Review Requests</h3><p>Check customer booking details.</p></div><div className="step"><h3>Assign Technician</h3><p>Select an available technician.</p></div><div className="step"><h3>Monitor Completion</h3><p>Review reports, payments, and feedback.</p></div></div></div>
+      <section className="admin-dashboard-grid">
+        <div className="card admin-dashboard-card"><h2>Booking Analytics</h2><div className="chart">Monthly Booking Chart</div></div>
+        <div className="card admin-dashboard-card"><h2>System Overview</h2><div className="timeline"><div className="step"><h3>Review Requests</h3><p>Check customer booking details.</p></div><div className="step"><h3>Assign Technician</h3><p>Select an available technician.</p></div><div className="step"><h3>Monitor Completion</h3><p>Review reports, payments, and feedback.</p></div></div></div>
       </section>
     </>
   )
@@ -1577,9 +2192,13 @@ function AdminTechniciansPage({
   technicians,
   onAddTechnician,
   onDeleteTechnician,
+  onShowActionModal,
   onUpdateTechnician,
 }) {
   const isFormMode = technicianMode === 'add' || technicianMode === 'edit'
+  const showValidationError = (text) => {
+    onShowActionModal({ type: 'error', title: 'Validation Error', text })
+  }
 
   function updateForm(event) {
     const { name, value } = event.target
@@ -1599,19 +2218,49 @@ function AdminTechniciansPage({
   function toggleAvailabilityDay(day) {
     setTechnicianForm((current) => {
       const selectedDays = getSelectedTechnicianDays(current.availableDays)
+      const availableHours = getTechnicianAvailabilityHours(current)
       const nextDays = selectedDays.includes(day)
         ? selectedDays.filter((selectedDay) => selectedDay !== day)
         : technicianAvailabilityDays.filter((availableDay) => selectedDays.includes(availableDay) || availableDay === day)
+      const nextAvailableHours = { ...availableHours }
+
+      if (nextDays.includes(day)) {
+        nextAvailableHours[day] = nextAvailableHours[day] || { startTime: '', endTime: '' }
+      } else {
+        delete nextAvailableHours[day]
+      }
 
       return {
         ...current,
         availableDays: nextDays.join(', '),
+        availableHours: nextAvailableHours,
       }
+    })
+  }
+
+  function updateAvailabilityTime(day, field, value) {
+    setTechnicianForm((current) => {
+      const availableHours = getTechnicianAvailabilityHours(current)
+      const nextAvailableHours = {
+        ...availableHours,
+        [day]: {
+          ...availableHours[day],
+          [field]: value,
+        },
+      }
+      const normalizedForm = normalizeTechnicianSchedule({
+        ...current,
+        availableHours: nextAvailableHours,
+      })
+
+      return normalizedForm
     })
   }
 
   function submitForm(event) {
     event.preventDefault()
+    const selectedDays = getSelectedTechnicianDays(technicianForm.availableDays)
+    const availableHours = getTechnicianAvailabilityHours(technicianForm)
     const requiredFields = [
       ['First name', technicianForm.firstName],
       ['Last name', technicianForm.lastName],
@@ -1619,8 +2268,6 @@ function AdminTechniciansPage({
       ['Area', technicianForm.area],
       ['Specialization', technicianForm.specialization],
       ['Available days', technicianForm.availableDays],
-      ['Start time', technicianForm.availableStartTime],
-      ['End time', technicianForm.availableEndTime],
     ]
     if (technicianMode === 'add') {
       requiredFields.unshift(['Email', technicianForm.email], ['Password', technicianForm.password])
@@ -1629,36 +2276,47 @@ function AdminTechniciansPage({
     const missingField = requiredFields.find(([, value]) => !String(value || '').trim())
 
     if (missingField) {
-      alert(`${missingField[0]} is required.`)
+      showValidationError(`${missingField[0]} is required.`)
       return
     }
 
     if (String(technicianForm.firstName).trim().length > 50) {
-      alert('First name must be 50 characters or less.')
+      showValidationError('First name must be 50 characters or less.')
       return
     }
 
     if (String(technicianForm.lastName).trim().length > 50) {
-      alert('Last name must be 50 characters or less.')
+      showValidationError('Last name must be 50 characters or less.')
       return
     }
 
     if (!/^\d{11}$/.test(String(technicianForm.contactNumber).trim())) {
-      alert('Contact number must be exactly 11 digits.')
+      showValidationError('Contact number must be exactly 11 digits.')
       return
     }
 
-    if (technicianForm.availableStartTime >= technicianForm.availableEndTime) {
-      alert('Available end time must be later than start time.')
-      return
+    for (const day of selectedDays) {
+      const daySchedule = availableHours[day] || {}
+
+      if (!daySchedule.startTime || !daySchedule.endTime) {
+        showValidationError(`${day} duty time from and duty time to are required.`)
+        return
+      }
+
+      if (daySchedule.startTime >= daySchedule.endTime) {
+        showValidationError(`${day} duty time to must be later than duty time from.`)
+        return
+      }
     }
+
+    const normalizedTechnicianForm = normalizeTechnicianSchedule(technicianForm)
 
     if (technicianMode === 'edit') {
-      onUpdateTechnician(technicianForm)
+      onUpdateTechnician(normalizedTechnicianForm)
       return
     }
 
-    onAddTechnician(technicianForm)
+    onAddTechnician(normalizedTechnicianForm)
   }
 
   return (
@@ -1718,11 +2376,12 @@ function AdminTechniciansPage({
               <div className="agency-hours-head" role="row">
                 <span role="columnheader">Day</span>
                 <span role="columnheader">Is On Duty?</span>
-                <span role="columnheader">Opening Time</span>
-                <span role="columnheader">Closing Time</span>
+                <span role="columnheader">Duty Time From</span>
+                <span role="columnheader">Duty Time To</span>
               </div>
               {technicianAvailabilityDays.map((day) => {
                 const checked = getSelectedTechnicianDays(technicianForm.availableDays).includes(day)
+                const daySchedule = getTechnicianAvailabilityHours(technicianForm)[day] || {}
                 const dayId = day.toLowerCase()
 
                 return (
@@ -1733,24 +2392,24 @@ function AdminTechniciansPage({
                     </label>
                     <div role="cell">
                       <input
-                        aria-label={`${day} opening time`}
+                        aria-label={`${day} duty time from`}
                         disabled={!checked}
-                        name="availableStartTime"
-                        onChange={updateForm}
+                        name={`${dayId}StartTime`}
+                        onChange={(event) => updateAvailabilityTime(day, 'startTime', event.target.value)}
                         required={checked}
                         type="time"
-                        value={checked ? technicianForm.availableStartTime : ''}
+                        value={checked ? daySchedule.startTime || '' : ''}
                       />
                     </div>
                     <div role="cell">
                       <input
-                        aria-label={`${day} closing time`}
+                        aria-label={`${day} duty time to`}
                         disabled={!checked}
-                        name="availableEndTime"
-                        onChange={updateForm}
+                        name={`${dayId}EndTime`}
+                        onChange={(event) => updateAvailabilityTime(day, 'endTime', event.target.value)}
                         required={checked}
                         type="time"
-                        value={checked ? technicianForm.availableEndTime : ''}
+                        value={checked ? daySchedule.endTime || '' : ''}
                       />
                     </div>
                   </div>
@@ -1833,36 +2492,255 @@ function AdminTechniciansPage({
 }
 
 function getTechnicianName(technician) {
-  return [technician.firstName, technician.lastName].filter(Boolean).join(' ')
+  return [technician?.firstName, technician?.lastName].filter(Boolean).join(' ')
 }
 
 function formatTechnicianSchedule(technician) {
-  return `${technician.availableDays || 'No days set'} ${technician.availableStartTime || '--:--'}-${technician.availableEndTime || '--:--'}`
+  const selectedDays = getSelectedTechnicianDays(technician?.availableDays)
+  const availableHours = getTechnicianAvailabilityHours(technician)
+  const sameHours = selectedDays.length > 0
+    && selectedDays.every((day) => {
+      const daySchedule = availableHours[day]
+      const firstSchedule = availableHours[selectedDays[0]]
+      return daySchedule?.startTime
+        && daySchedule?.endTime
+        && daySchedule.startTime === firstSchedule?.startTime
+        && daySchedule.endTime === firstSchedule?.endTime
+    })
+
+  if (sameHours) {
+    const firstSchedule = availableHours[selectedDays[0]]
+    return `${formatTechnicianDayRange(selectedDays)} ${firstSchedule.startTime}-${firstSchedule.endTime}`
+  }
+
+  const formattedDays = selectedDays
+    .map((day) => {
+      const daySchedule = availableHours[day]
+
+      if (!daySchedule?.startTime || !daySchedule?.endTime) return null
+      return `${day} ${daySchedule.startTime}-${daySchedule.endTime}`
+    })
+    .filter(Boolean)
+
+  if (formattedDays.length) {
+    return formattedDays.join(', ')
+  }
+
+  return `${technician?.availableDays || 'No days set'} ${technician?.availableStartTime || '--:--'}-${technician?.availableEndTime || '--:--'}`
+}
+
+function formatTechnicianDayRange(selectedDays) {
+  if (selectedDays.length === 1) return selectedDays[0]
+
+  const indexes = selectedDays.map((day) => technicianAvailabilityDays.indexOf(day))
+  const isConsecutive = indexes.every((index, itemIndex) => {
+    if (itemIndex === 0) return index >= 0
+    return index === indexes[itemIndex - 1] + 1
+  })
+
+  if (isConsecutive) {
+    return `${selectedDays[0]} to ${selectedDays[selectedDays.length - 1]}`
+  }
+
+  return selectedDays.join(', ')
 }
 
 function getSelectedTechnicianDays(value) {
-  return String(value || '')
+  const selectedDays = []
+
+  String(value || '')
     .split(',')
     .map((day) => day.trim())
     .filter(Boolean)
+    .forEach((part) => {
+      const rangeMatch = part.match(/^([a-z]+)\s*(?:to|-)\s*([a-z]+)$/i)
+
+      if (rangeMatch) {
+        expandTechnicianDayRange(rangeMatch[1], rangeMatch[2]).forEach((day) => {
+          if (!selectedDays.includes(day)) selectedDays.push(day)
+        })
+        return
+      }
+
+      const day = normalizeTechnicianDay(part)
+      if (day && !selectedDays.includes(day)) selectedDays.push(day)
+    })
+
+  return technicianAvailabilityDays.filter((day) => selectedDays.includes(day))
+}
+
+function normalizeTechnicianDay(value) {
+  const normalized = String(value || '').trim().toLowerCase()
+  return technicianAvailabilityDays.find((day) => day.toLowerCase() === normalized) || ''
+}
+
+function expandTechnicianDayRange(startDay, endDay) {
+  const start = technicianAvailabilityDays.indexOf(normalizeTechnicianDay(startDay))
+  const end = technicianAvailabilityDays.indexOf(normalizeTechnicianDay(endDay))
+
+  if (start < 0 || end < 0) return []
+  if (start <= end) return technicianAvailabilityDays.slice(start, end + 1)
+
+  return [
+    ...technicianAvailabilityDays.slice(start),
+    ...technicianAvailabilityDays.slice(0, end + 1),
+  ]
+}
+
+function getBookingPreferredDateTimeLocal(booking) {
+  if (!booking?.preferredDate || !booking?.preferredTime) return ''
+  return `${booking.preferredDate}T${String(booking.preferredTime).slice(0, 5)}`
+}
+
+function getBookingPreferredDay(booking) {
+  if (!booking?.preferredDate) return ''
+
+  const date = new Date(`${booking.preferredDate}T00:00:00`)
+  if (Number.isNaN(date.getTime())) return ''
+
+  return calendarWeekDays[date.getDay()]
+}
+
+function isTechnicianAvailableForBooking(technician, booking) {
+  const preferredDay = getBookingPreferredDay(booking)
+  const preferredTime = booking?.preferredTime ? String(booking.preferredTime).slice(0, 5) : ''
+
+  if (!preferredDay || !preferredTime) return false
+  if (!getSelectedTechnicianDays(technician?.availableDays).includes(preferredDay)) return false
+
+  const daySchedule = getTechnicianAvailabilityHours(technician)[preferredDay] || {}
+  const startTime = daySchedule.startTime || ''
+  const endTime = daySchedule.endTime || ''
+
+  return Boolean(startTime && endTime && preferredTime >= startTime && preferredTime <= endTime)
+}
+
+function getTechnicianAvailabilityHours(technician) {
+  const selectedDays = getSelectedTechnicianDays(technician?.availableDays)
+  let availableHours = technician?.availableHours || {}
+
+  if (typeof availableHours === 'string') {
+    try {
+      availableHours = JSON.parse(availableHours)
+    } catch {
+      availableHours = {}
+    }
+  }
+
+  const normalizedHours = { ...availableHours }
+
+  selectedDays.forEach((day) => {
+    const daySchedule = normalizedHours[day] || {}
+    normalizedHours[day] = {
+      startTime: daySchedule.startTime || (technician?.availableStartTime ? String(technician.availableStartTime).slice(0, 5) : ''),
+      endTime: daySchedule.endTime || (technician?.availableEndTime ? String(technician.availableEndTime).slice(0, 5) : ''),
+    }
+  })
+
+  return normalizedHours
+}
+
+function normalizeTechnicianSchedule(technician) {
+  const selectedDays = getSelectedTechnicianDays(technician.availableDays)
+  const availableHours = getTechnicianAvailabilityHours(technician)
+  const firstDaySchedule = availableHours[selectedDays[0]] || {}
+
+  return {
+    ...technician,
+    availableHours,
+    availableStartTime: firstDaySchedule.startTime || '',
+    availableEndTime: firstDaySchedule.endTime || '',
+  }
 }
 
 function technicianToForm(technician) {
-  return {
+  return normalizeTechnicianSchedule({
     ...initialTechnicianForm,
     ...technician,
     availabilityStatus: technician.availabilityStatus || 'AVAILABLE',
     availableStartTime: technician.availableStartTime ? String(technician.availableStartTime).slice(0, 5) : '',
     availableEndTime: technician.availableEndTime ? String(technician.availableEndTime).slice(0, 5) : '',
-  }
+  })
 }
 
-function TechnicianModule({ module, technician, email }) {
+function TechnicianModule({
+  module,
+  bookings,
+  bookingsLoading,
+  technician,
+  email,
+  selectedBooking,
+  onRepairReportSubmit,
+  onSelectBooking,
+  onStatusChange,
+  onViewBooking,
+}) {
+  const [repairReport, setRepairReport] = useState({
+    diagnosis: '',
+    repairNotes: '',
+    partsReplaced: '',
+    serviceCost: '',
+  })
+  const assignedBookings = bookings.filter(isAssignedTechnicianJob)
+  const sortedBookings = [...assignedBookings].sort(compareBookingsByAssignedSchedule)
+  const activeBooking = selectedBooking && isAssignedTechnicianJob(selectedBooking)
+    ? selectedBooking
+    : sortedBookings[0] || null
+  const assignedCount = sortedBookings.length
+  const completedCount = bookings.filter((booking) => String(booking.bookingStatus || '').toUpperCase() === 'COMPLETED').length
+  const todayCount = sortedBookings.filter(isBookingScheduledToday).length
+  const technicianName = getTechnicianName(technician) || email || 'technician user'
+
+  function selectBooking(event) {
+    const booking = sortedBookings.find((item) => item.bookingId === event.target.value) || null
+    onSelectBooking(booking)
+  }
+
+  function updateRepairReport(event) {
+    const { name, value } = event.target
+    setRepairReport((current) => ({ ...current, [name]: value }))
+  }
+
+  function submitRepairReport(event) {
+    event.preventDefault()
+    onRepairReportSubmit(repairReport)
+  }
+
   if (module === 'assigned-jobs') {
     return (
       <>
-        <PageHeader title="Assigned Jobs" copy="Assigned Jobs module design for the technician user." />
-        <div className="card table-card"><h2>Assigned Jobs</h2><table><thead><tr><th>Ref</th><th>Customer</th><th>Issue</th><th>Schedule</th><th>Location</th><th>Status</th></tr></thead><tbody><tr><td>BK-20260609020000</td><td>Mary Escartin</td><td>Screen Damage</td><td>June 9, 2026 - 2:00 PM</td><td>General Trias</td><td><span className="badge assigned">Assigned</span></td></tr></tbody></table></div>
+        <PageHeader title="Assigned Jobs" copy="Review assigned booking references, customer issues, schedules, locations, and status." />
+        <div className="card table-card">
+          <div className="table-card-header">
+            <div>
+              <h2>Assigned Jobs</h2>
+              <p>{sortedBookings.length} assigned job{sortedBookings.length === 1 ? '' : 's'} found.</p>
+            </div>
+          </div>
+          <table>
+            <thead><tr><th>Reference</th><th>Customer Name</th><th>Issue</th><th>Schedule</th><th>Location</th><th>Status</th></tr></thead>
+            <tbody>
+              {bookingsLoading ? (
+                <tr><td colSpan="6">Loading assigned jobs...</td></tr>
+              ) : sortedBookings.length > 0 ? sortedBookings.map((booking) => (
+                <tr key={booking.bookingId || booking.bookingReference}>
+                  <td>
+                    <button className="reference-link" type="button" onClick={() => onViewBooking(booking)}>
+                      {booking.bookingReference || 'No reference'}
+                    </button>
+                  </td>
+                  <td>{getBookingCustomerName(booking)}</td>
+                  <td>{formatServiceName(booking.repairCategory)}</td>
+                  <td>{formatAssignedSchedule(booking)}</td>
+                  <td className="wrap-cell">{booking.fullAddress || 'Not set'}</td>
+                  <td><span className={`badge ${statusClass(booking.bookingStatus)}`}>{formatServiceName(booking.bookingStatus || 'ASSIGNED')}</span></td>
+                </tr>
+              )) : (
+                <tr><td colSpan="6">No assigned jobs yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </>
     )
   }
@@ -1870,10 +2748,38 @@ function TechnicianModule({ module, technician, email }) {
   if (module === 'customer-details') {
     return (
       <>
-        <PageHeader title="Customer Details" copy="Customer Details module design for the technician user." />
+        <PageHeader title="Customer Details" copy="Open contact, device, repair issue, and preferred schedule details for the selected job." />
+        <BookingSelector bookings={sortedBookings} selectedBooking={activeBooking} onChange={selectBooking} />
         <section className="grid-2">
-          <div className="card"><h2>Customer Details</h2><p><b>Name:</b> Mary Escartin</p><p><b>Contact:</b> 09XX-XXX-XXXX</p><p><b>Address:</b> General Trias, Cavite</p><p><b>Device:</b> iPhone</p><p><b>Issue:</b> Cracked screen and touch not responding.</p></div>
-          <div className="card"><h2>Uploaded Photo</h2><div className="upload">Phone damage photo</div></div>
+          <div className="card booking-detail-card">
+            <h2>Customer Details</h2>
+            {activeBooking ? (
+              <>
+                <DetailRow label="Name" value={getBookingCustomerName(activeBooking)} />
+                <DetailRow label="Contact Number" value={activeBooking.customerContactNumber || 'Not available'} />
+                <DetailRow label="Complete Address" value={activeBooking.fullAddress || 'Not set'} />
+                <DetailRow label="Reference" value={activeBooking.bookingReference || 'No reference'} />
+                <DetailRow label="Status" value={<span className={`badge ${statusClass(activeBooking.bookingStatus)}`}>{formatServiceName(activeBooking.bookingStatus || 'ASSIGNED')}</span>} />
+              </>
+            ) : (
+              <p>No assigned job selected.</p>
+            )}
+          </div>
+          <div className="card booking-detail-card">
+            <h2>Device and Repair Issue</h2>
+            {activeBooking ? (
+              <>
+                <DetailRow label="Device Brand" value={activeBooking.deviceBrand || 'Not set'} />
+                <DetailRow label="Device Model" value={activeBooking.deviceModel || 'Not set'} />
+                <DetailRow label="Repair Issue" value={formatServiceName(activeBooking.repairCategory)} />
+                <DetailRow label="Issue Description" value={activeBooking.issueDescription || 'Not provided'} />
+                <DetailRow label="Preferred Schedule" value={formatPreferredSchedule(activeBooking)} />
+                <DetailRow label="Payment Method" value={formatServiceName(activeBooking.paymentMethod || 'CASH')} />
+              </>
+            ) : (
+              <p>Select an assigned job to view repair details.</p>
+            )}
+          </div>
         </section>
       </>
     )
@@ -1882,10 +2788,27 @@ function TechnicianModule({ module, technician, email }) {
   if (module === 'navigation') {
     return (
       <>
-        <PageHeader title="Navigation" copy="Navigation module design for the technician user." />
+        <PageHeader title="Navigation" copy="Use the pinned customer address and Google Maps destination before the home service visit." />
+        <BookingSelector bookings={sortedBookings} selectedBooking={activeBooking} onChange={selectBooking} />
         <section className="grid-2">
-          <div className="card"><h2>Navigation Details</h2><p><b>Customer:</b> Mary Escartin</p><p><b>Destination:</b> General Trias, Cavite</p><p><b>Schedule:</b> June 9, 2026 - 2:00 PM</p></div>
-          <GoogleMapPreview title="Technician Route" bookingForm={{ fullAddress: 'General Trias, Cavite' }} />
+          <div className="card booking-detail-card">
+            <h2>Navigation Details</h2>
+            {activeBooking ? (
+              <>
+                <DetailRow label="Reference" value={activeBooking.bookingReference || 'No reference'} />
+                <DetailRow label="Customer" value={getBookingCustomerName(activeBooking)} />
+                <DetailRow label="Destination" value={activeBooking.fullAddress || 'Not set'} />
+                <DetailRow label="Schedule" value={formatAssignedSchedule(activeBooking)} />
+              </>
+            ) : (
+              <p>No assigned location available.</p>
+            )}
+          </div>
+          {activeBooking ? (
+            <GoogleMapPreview title="Technician Route" bookingForm={activeBooking} />
+          ) : (
+            <div className="card"><p>Select an assigned job to show the route map.</p></div>
+          )}
         </section>
       </>
     )
@@ -1894,8 +2817,33 @@ function TechnicianModule({ module, technician, email }) {
   if (module === 'repair-report') {
     return (
       <>
-        <PageHeader title="Repair Report" copy="Repair Report module design for the technician user." />
-        <div className="card"><h2>Repair Report Form</h2><div className="grid-2 compact-grid"><div><label>Diagnosis</label><textarea placeholder="LCD screen damaged..." /></div><div><label>Repair Notes</label><textarea placeholder="Replaced LCD and tested touch response..." /></div></div><div className="grid-2 compact-grid"><Field label="Parts Replaced" name="partsReplaced" placeholder="LCD Screen" /><Field label="Service Cost" name="serviceCost" placeholder="PHP 1,500.00" /></div><div className="actions"><button className="btn" type="button">Submit Report</button></div></div>
+        <PageHeader title="Repair Report" copy="Record diagnosis, repair notes, parts replaced, and service cost for admin review." />
+        <BookingSelector bookings={sortedBookings} selectedBooking={activeBooking} onChange={selectBooking} />
+        <form className="card" onSubmit={submitRepairReport}>
+          <h2>Repair Report Form</h2>
+          {activeBooking ? (
+            <p><b>Selected Job:</b> {activeBooking.bookingReference || 'No reference'} - {getBookingCustomerName(activeBooking)}</p>
+          ) : (
+            <p>Select an assigned job before submitting a report.</p>
+          )}
+          <div className="grid-2 compact-grid">
+            <div>
+              <label htmlFor="diagnosis">Diagnosis</label>
+              <textarea id="diagnosis" name="diagnosis" value={repairReport.diagnosis} onChange={updateRepairReport} placeholder="LCD screen damaged..." required />
+            </div>
+            <div>
+              <label htmlFor="repairNotes">Repair Notes</label>
+              <textarea id="repairNotes" name="repairNotes" value={repairReport.repairNotes} onChange={updateRepairReport} placeholder="Replaced LCD and tested touch response..." required />
+            </div>
+          </div>
+          <div className="grid-2 compact-grid">
+            <Field label="Parts Replaced" name="partsReplaced" value={repairReport.partsReplaced} onChange={updateRepairReport} placeholder="LCD Screen" required />
+            <Field label="Service Cost" name="serviceCost" value={repairReport.serviceCost} onChange={updateRepairReport} placeholder="PHP 1,500.00" required />
+          </div>
+          <div className="actions">
+            <button className="btn" disabled={!activeBooking || String(activeBooking.bookingStatus || '').toUpperCase() !== 'ON_THE_WAY'} type="submit">Submit Report</button>
+          </div>
+        </form>
       </>
     )
   }
@@ -1903,10 +2851,49 @@ function TechnicianModule({ module, technician, email }) {
   if (module === 'status') {
     return (
       <>
-        <PageHeader title="Status" copy="Status module design for the technician user." />
+        <PageHeader title="Status" copy="Review job progress and mark assigned repair work as completed." />
+        <BookingSelector bookings={sortedBookings} selectedBooking={activeBooking} onChange={selectBooking} />
         <section className="grid-2">
-          <div className="card"><h2>Update Job Status</h2><label>Booking Reference</label><select><option>BK-20260609020000</option></select><label>Status</label><select><option>Assigned</option><option>On the Way</option><option>In Progress</option><option>Completed</option><option>Needs Follow-up</option></select><div className="actions"><button className="btn" type="button">Update Status</button></div></div>
-          <div className="card"><h2>Status Timeline</h2><div className="timeline"><div className="step"><h3>Assigned</h3><p>Job assigned by admin.</p></div><div className="step"><h3>Home Repair</h3><p>Diagnosis and repair are performed.</p></div><div className="step"><h3>Completed</h3><p>Report submitted to admin.</p></div></div></div>
+          <div className="card">
+            <h2>Update Job Status</h2>
+            {activeBooking ? (
+              <>
+                <DetailRow label="Booking Reference" value={activeBooking.bookingReference || 'No reference'} />
+                <DetailRow label="Current Status" value={<span className={`badge ${statusClass(activeBooking.bookingStatus)}`}>{formatServiceName(activeBooking.bookingStatus || 'ASSIGNED')}</span>} />
+                <DetailRow label="Customer" value={getBookingCustomerName(activeBooking)} />
+                <DetailRow label="Schedule" value={formatAssignedSchedule(activeBooking)} />
+                <div className="actions">
+                  <button
+                    className="btn btn-light"
+                    disabled={String(activeBooking.bookingStatus || '').toUpperCase() !== 'ASSIGNED'}
+                    type="button"
+                    onClick={() => onStatusChange(activeBooking, 'ON_THE_WAY')}
+                  >
+                    Going to Customer House
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={String(activeBooking.bookingStatus || '').toUpperCase() !== 'ON_THE_WAY'}
+                    type="button"
+                    onClick={() => onStatusChange(activeBooking, 'COMPLETED')}
+                  >
+                    Mark as Completed
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p>No assigned job selected.</p>
+            )}
+          </div>
+          <div className="card">
+            <h2>Status Timeline</h2>
+            <div className="timeline">
+              <div className="step"><h3>Assigned</h3><p>Job assigned by admin.</p></div>
+              <div className="step"><h3>On The Way</h3><p>Technician is going to the customer house.</p></div>
+              <div className="step"><h3>Home Repair</h3><p>Diagnosis and repair are performed at the customer address.</p></div>
+              <div className="step"><h3>Completed</h3><p>Repair report submitted and job marked completed.</p></div>
+            </div>
+          </div>
         </section>
       </>
     )
@@ -1914,19 +2901,106 @@ function TechnicianModule({ module, technician, email }) {
 
   return (
     <>
-      <PageHeader title="Dashboard" copy={`Dashboard module design for the technician user. Signed in as ${technician?.firstName || email || 'technician user'}.`} />
+      <PageHeader title="Dashboard" copy={`Technician dashboard for assigned home repair jobs. Signed in as ${technicianName}.`} />
       <section className="grid-4 mb">
-        <div className="card stat"><strong>6</strong><span>Assigned Jobs</span></div>
-        <div className="card stat"><strong>2</strong><span>Today</span></div>
-        <div className="card stat"><strong>4.9</strong><span>Rating</span></div>
-        <div className="card stat"><strong>1</strong><span>In Progress</span></div>
+        <div className="card stat"><strong>{sortedBookings.length}</strong><span>Total Jobs</span></div>
+        <div className="card stat"><strong>{assignedCount}</strong><span>Assigned</span></div>
+        <div className="card stat"><strong>{todayCount}</strong><span>Today</span></div>
+        <div className="card stat"><strong>{completedCount}</strong><span>Completed</span></div>
       </section>
       <section className="grid-2">
-        <div className="card"><h2>Current Job</h2><p><b>Customer:</b> Mary Escartin</p><p><b>Issue:</b> Screen Damage</p><p><b>Location:</b> General Trias</p><p><b>Status:</b> <span className="badge assigned">Assigned</span></p></div>
-        <GoogleMapPreview title="Route Preview" bookingForm={{ fullAddress: 'General Trias, Cavite' }} />
+        <div className="card booking-detail-card">
+          <h2>Current Job</h2>
+          {activeBooking ? (
+            <>
+              <DetailRow label="Reference" value={activeBooking.bookingReference || 'No reference'} />
+              <DetailRow label="Customer" value={getBookingCustomerName(activeBooking)} />
+              <DetailRow label="Issue" value={formatServiceName(activeBooking.repairCategory)} />
+              <DetailRow label="Location" value={activeBooking.fullAddress || 'Not set'} />
+              <DetailRow label="Schedule" value={formatAssignedSchedule(activeBooking)} />
+              <DetailRow label="Status" value={<span className={`badge ${statusClass(activeBooking.bookingStatus)}`}>{formatServiceName(activeBooking.bookingStatus || 'ASSIGNED')}</span>} />
+            </>
+          ) : (
+            <p>{bookingsLoading ? 'Loading assigned jobs...' : 'No assigned job yet.'}</p>
+          )}
+        </div>
+        {activeBooking ? (
+          <GoogleMapPreview title="Route Preview" bookingForm={activeBooking} />
+        ) : (
+          <div className="card"><h2>Route Preview</h2><p>No assigned customer location available.</p></div>
+        )}
       </section>
     </>
   )
+}
+
+function BookingSelector({ bookings, selectedBooking, onChange }) {
+  if (!bookings.length) return null
+
+  return (
+    <div className="card mb">
+      <div className="form-group">
+        <label htmlFor="technicianBookingSelect">Booking Reference</label>
+        <select id="technicianBookingSelect" value={selectedBooking?.bookingId || ''} onChange={onChange}>
+          {bookings.map((booking) => (
+            <option key={booking.bookingId || booking.bookingReference} value={booking.bookingId}>
+              {booking.bookingReference || 'No reference'}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  )
+}
+
+function getBookingCustomerName(booking) {
+  return booking?.customerName || 'Customer name unavailable'
+}
+
+function getCustomerBookingTechnicianName(booking) {
+  const status = String(booking?.bookingStatus || '').toUpperCase()
+
+  if (!['ASSIGNED', 'ON_THE_WAY'].includes(status)) {
+    return 'Pending assignment'
+  }
+
+  return booking?.technicianName || 'Pending assignment'
+}
+
+function isAssignedTechnicianJob(booking) {
+  return ['ASSIGNED', 'ON_THE_WAY'].includes(String(booking?.bookingStatus || '').toUpperCase())
+}
+
+function formatAssignedSchedule(booking) {
+  if (booking?.assignedSchedule) return formatDateTime(booking.assignedSchedule)
+  return formatPreferredSchedule(booking)
+}
+
+function compareBookingsByAssignedSchedule(first, second) {
+  const firstTime = getAssignedScheduleTime(first)
+  const secondTime = getAssignedScheduleTime(second)
+  return firstTime - secondTime
+}
+
+function getAssignedScheduleTime(booking) {
+  if (booking?.assignedSchedule) {
+    const timestamp = Date.parse(booking.assignedSchedule)
+    if (Number.isFinite(timestamp)) return timestamp
+  }
+
+  return getPreferredScheduleTime(booking)
+}
+
+function isBookingScheduledToday(booking) {
+  const scheduleTime = getAssignedScheduleTime(booking)
+  if (!scheduleTime) return false
+
+  const scheduledDate = new Date(scheduleTime)
+  const today = new Date()
+
+  return scheduledDate.getFullYear() === today.getFullYear()
+    && scheduledDate.getMonth() === today.getMonth()
+    && scheduledDate.getDate() === today.getDate()
 }
 
 function PageHeader({ title, copy }) {
@@ -1963,7 +3037,7 @@ function CustomerDashboard({ customerName, bookings }) {
               <p><b>Reference:</b> {currentBooking.bookingReference}</p>
               <p><b>Service:</b> {currentBooking.repairCategory}</p>
               <p><b>Schedule:</b> {currentBooking.preferredDate} - {currentBooking.preferredTime}</p>
-              <p><b>Status:</b> <span className={`badge ${statusClass(currentBooking.bookingStatus)}`}>{currentBooking.bookingStatus}</span></p>
+              <p><b>Status:</b> <span className={`badge ${statusClass(currentBooking.bookingStatus)}`}>{formatServiceName(currentBooking.bookingStatus)}</span></p>
             </>
           ) : (
             <p>No current booking yet. Create a repair request to start tracking progress.</p>
@@ -1992,11 +3066,13 @@ function BookRepairPage({
   onCancel,
   onChange,
   onClear,
+  onPinLocation,
   onSearchLocation,
   onSelectLocation,
   onSubmit,
 }) {
   const isEdit = mode === 'edit'
+  const minimumBookingDate = getTomorrowDateInputValue()
 
   return (
     <>
@@ -2019,6 +3095,13 @@ function BookRepairPage({
                 <option value="iPhone">iPhone</option>
                 <option value="Oppo">Oppo</option>
                 <option value="Xiaomi">Xiaomi</option>
+                <option value="Techno">Techno</option>
+                <option value="Infinix">Infinix</option>
+                <option value="HONOR">HONOR</option>
+                <option value="Huawei">Huawei</option>
+                <option value="Realme">Realme</option>
+                <option value="Sony">Sony</option>
+                <option value="Google Pixel">Google Pixel</option>
               </select>
             </div>
             <div className="form-group">
@@ -2060,7 +3143,7 @@ function BookRepairPage({
           <div className="form-row">
             <div className="form-group">
               <label htmlFor="preferredDate">Date</label>
-              <input id="preferredDate" name="preferredDate" type="date" value={bookingForm.preferredDate} onChange={onChange} required />
+              <input id="preferredDate" min={minimumBookingDate} name="preferredDate" type="date" value={bookingForm.preferredDate} onChange={onChange} required />
             </div>
             <div className="form-group">
               <label htmlFor="preferredTime">Time</label>
@@ -2068,9 +3151,27 @@ function BookRepairPage({
             </div>
           </div>
 
+          <section className="payment-method-section">
+            <h3>Payment Method</h3>
+            <div className="payment-options">
+              <label className="radio-label">
+                <input checked={bookingForm.paymentMethod === 'CASH'} name="paymentMethod" type="radio" value="CASH" onChange={onChange} required />
+                Cash
+              </label>
+              <label className="radio-label">
+                <input checked={bookingForm.paymentMethod === 'GCASH'} name="paymentMethod" type="radio" value="GCASH" onChange={onChange} required />
+                GCash
+              </label>
+              <label className="radio-label">
+                <input checked={bookingForm.paymentMethod === 'BANK_TRANSFER'} name="paymentMethod" type="radio" value="BANK_TRANSFER" onChange={onChange} required />
+                Bank Transfer
+              </label>
+            </div>
+          </section>
+
           <section className="location-section">
             <div className="location-left">
-              <h3>Google Maps Pinned Location</h3>
+              <h3>Mapbox Pinned Location</h3>
               <div className="form-group">
                 <label htmlFor="fullAddress">Complete Address</label>
                 <input
@@ -2083,7 +3184,7 @@ function BookRepairPage({
                 />
               </div>
               <div className="form-group">
-                <label htmlFor="mapSearch">Pinned Location / Google Map Search</label>
+                <label htmlFor="mapSearch">Pinned Location / Mapbox Search</label>
                 <input
                 id="mapSearch"
                 name="mapSearch"
@@ -2125,10 +3226,11 @@ function BookRepairPage({
             </div>
 
             <div className="map-preview">
-              <GoogleMapPreview
+              <MapboxMapPreview
                 title="Map Preview"
                 bookingForm={bookingForm}
                 customer={customer}
+                onPinLocation={onPinLocation}
                 useAddressFallback={false}
               />
             </div>
@@ -2150,6 +3252,33 @@ function BookRepairPage({
   )
 }
 
+function MapboxMapPreview({ title, bookingForm, customer, onPinLocation, useAddressFallback = true }) {
+  const location = getMapboxLocation(bookingForm, customer, useAddressFallback)
+  const searchUrl = getMapboxSearchUrl(bookingForm, customer, useAddressFallback)
+
+  return (
+    <div className="map-card">
+      <div className="map-header">
+        <div>
+          <h2>{title}</h2>
+          <p>Pin Customer Location with Mapbox.</p>
+        </div>
+        <a className="btn btn-light map-link" href={searchUrl} target="_blank" rel="noreferrer">
+          Open Map
+        </a>
+      </div>
+      {mapboxAccessToken ? (
+        <InteractiveMapboxMap location={location} onPinLocation={onPinLocation} />
+      ) : (
+        <div className="mapbox-map mapbox-placeholder" role="img" aria-label="Mapbox customer location pin">
+          <strong>Mapbox preview needs an access token.</strong>
+          <span>Add VITE_MAPBOX_ACCESS_TOKEN to your environment to render the map preview.</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function GoogleMapPreview({ title, bookingForm, customer, useAddressFallback = true }) {
   const embedUrl = getGoogleMapsEmbedUrl(bookingForm, customer, useAddressFallback)
   const searchUrl = getGoogleMapsSearchUrl(bookingForm, customer, useAddressFallback)
@@ -2159,7 +3288,7 @@ function GoogleMapPreview({ title, bookingForm, customer, useAddressFallback = t
       <div className="map-header">
         <div>
           <h2>{title}</h2>
-          <p>Pin Customer Location with Google Maps.</p>
+          <p>View customer location with Google Maps.</p>
         </div>
         <a className="btn btn-light map-link" href={searchUrl} target="_blank" rel="noreferrer">
           Open Map
@@ -2173,6 +3302,95 @@ function GoogleMapPreview({ title, bookingForm, customer, useAddressFallback = t
         referrerPolicy="no-referrer-when-downgrade"
       />
     </div>
+  )
+}
+
+function InteractiveMapboxMap({ location, onPinLocation }) {
+  const containerRef = useRef(null)
+  const mapRef = useRef(null)
+  const markerRef = useRef(null)
+  const onPinLocationRef = useRef(onPinLocation)
+  const longitude = Number(location.longitude)
+  const latitude = Number(location.latitude)
+  const initialCenterRef = useRef([longitude, latitude])
+
+  useEffect(() => {
+    onPinLocationRef.current = onPinLocation
+  }, [onPinLocation])
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return undefined
+
+    let cancelled = false
+
+    import('mapbox-gl').then(({ default: mapboxgl }) => {
+      if (cancelled || !containerRef.current) return
+
+      mapboxgl.accessToken = mapboxAccessToken
+
+      const map = new mapboxgl.Map({
+        center: initialCenterRef.current,
+        container: containerRef.current,
+        style: 'mapbox://styles/mapbox/streets-v12',
+        zoom: 14,
+      })
+      const marker = new mapboxgl.Marker({ draggable: Boolean(onPinLocationRef.current) })
+        .setLngLat(initialCenterRef.current)
+        .addTo(map)
+
+      map.addControl(new mapboxgl.NavigationControl(), 'top-right')
+
+      function updatePinnedLocation(lngLat) {
+        if (!onPinLocationRef.current) return
+
+        onPinLocationRef.current({
+          latitude: lngLat.lat.toFixed(6),
+          longitude: lngLat.lng.toFixed(6),
+        })
+      }
+
+      if (onPinLocationRef.current) {
+        map.on('click', (event) => {
+          marker.setLngLat(event.lngLat)
+          updatePinnedLocation(event.lngLat)
+        })
+
+        marker.on('dragend', () => {
+          updatePinnedLocation(marker.getLngLat())
+        })
+      }
+
+      mapRef.current = map
+      markerRef.current = marker
+    })
+
+    return () => {
+      cancelled = true
+      markerRef.current?.remove()
+      mapRef.current?.remove()
+      markerRef.current = null
+      mapRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!mapRef.current || !markerRef.current) return
+
+    markerRef.current.setLngLat([longitude, latitude])
+    mapRef.current.flyTo({
+      center: [longitude, latitude],
+      essential: true,
+      zoom: Math.max(mapRef.current.getZoom(), 14),
+    })
+  }, [latitude, longitude])
+
+  return (
+    <div
+      className="mapbox-map mapbox-interactive"
+      ref={containerRef}
+      role="application"
+      aria-label="Mapbox customer location pin"
+    />
   )
 }
 
@@ -2193,43 +3411,49 @@ function MyBookingsPage({ bookings, onDeleteBooking, onEditBooking, onViewBookin
           <tbody>
             {sortedBookings.length === 0 ? (
               <tr><td colSpan="6">No bookings found yet.</td></tr>
-            ) : sortedBookings.map((booking) => (
-              <tr key={booking.bookingId}>
-                <td>
-                  <button
-                    className="reference-link"
-                    type="button"
-                    onClick={() => onViewBooking(booking)}
-                  >
-                    {booking.bookingReference}
-                  </button>
-                </td>
-                <td>{formatServiceName(booking.repairCategory)}</td>
-                <td>{formatPreferredSchedule(booking)}</td>
-                <td>Pending</td>
-                <td><span className={`badge ${statusClass(booking.bookingStatus)}`}>{booking.bookingStatus}</span></td>
-                <td className="table-actions">
-                  <button
-                    aria-label={`Edit booking ${booking.bookingReference}`}
-                    className="icon-action"
-                    title="Edit booking"
-                    type="button"
-                    onClick={() => onEditBooking(booking)}
-                  >
-                    ✎
-                  </button>
-                  <button
-                    aria-label={`Delete booking ${booking.bookingReference}`}
-                    className="icon-action danger"
-                    title="Delete booking"
-                    type="button"
-                    onClick={() => onDeleteBooking(booking)}
-                  >
-                    ×
-                  </button>
-                </td>
-              </tr>
-            ))}
+            ) : sortedBookings.map((booking) => {
+              const canModify = isPendingBooking(booking)
+
+              return (
+                <tr key={booking.bookingId}>
+                  <td>
+                    <button
+                      className="reference-link"
+                      type="button"
+                      onClick={() => onViewBooking(booking)}
+                    >
+                      {booking.bookingReference}
+                    </button>
+                  </td>
+                  <td>{formatServiceName(booking.repairCategory)}</td>
+                  <td>{formatPreferredSchedule(booking)}</td>
+                  <td>{getCustomerBookingTechnicianName(booking)}</td>
+                  <td><span className={`badge ${statusClass(booking.bookingStatus)}`}>{formatServiceName(booking.bookingStatus)}</span></td>
+                  <td className="table-actions">
+                    <button
+                      aria-label={`Edit booking ${booking.bookingReference}`}
+                      className="icon-action"
+                      disabled={!canModify}
+                      title={canModify ? 'Edit booking' : 'Only pending bookings can be edited'}
+                      type="button"
+                      onClick={() => onEditBooking(booking)}
+                    >
+                      ✎
+                    </button>
+                    <button
+                      aria-label={`Delete booking ${booking.bookingReference}`}
+                      className="icon-action danger"
+                      disabled={!canModify}
+                      title={canModify ? 'Delete booking' : 'Only pending bookings can be deleted'}
+                      type="button"
+                      onClick={() => onDeleteBooking(booking)}
+                    >
+                      <TrashIcon />
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -2261,6 +3485,22 @@ function formatPreferredSchedule(booking) {
   return `${date} ${time}`
 }
 
+function isPendingBooking(booking) {
+  return String(booking?.bookingStatus || '').toUpperCase() === 'PENDING'
+}
+
+function getPendingRepairRequests(bookings = []) {
+  return bookings
+    .filter((booking) => String(booking.bookingStatus || '').toUpperCase() === 'PENDING')
+    .sort((first, second) => getPreferredScheduleTime(second) - getPreferredScheduleTime(first))
+}
+
+function getAssignableRepairRequests(bookings = []) {
+  return bookings
+    .filter((booking) => String(booking.bookingStatus || '').toUpperCase() === 'APPROVED')
+    .sort((first, second) => getPreferredScheduleTime(second) - getPreferredScheduleTime(first))
+}
+
 function formatServiceName(value) {
   return String(value || '')
     .toLowerCase()
@@ -2268,6 +3508,78 @@ function formatServiceName(value) {
     .filter(Boolean)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ')
+}
+
+function AdminRepairRequestDetailsPage({ request, onBack }) {
+  if (!request) {
+    return (
+      <>
+        <section className="page-header booking-detail-header">
+          <div>
+            <h1>Repair Request Details</h1>
+            <p>Select a repair request to view full details.</p>
+          </div>
+          <button className="btn btn-light table-action" type="button" onClick={onBack}>
+            Back to Repair Request
+          </button>
+        </section>
+
+        <div className="card">
+          <p>No repair request selected.</p>
+        </div>
+      </>
+    )
+  }
+
+  const mapBooking = {
+    latitude: request.latitude,
+    longitude: request.longitude,
+    fullAddress: request.fullAddress,
+  }
+
+  return (
+    <>
+      <section className="page-header booking-detail-header">
+        <div>
+          <h1>Repair Request Details</h1>
+          <p>Full pending request information for {request.bookingReference || 'selected request'}.</p>
+        </div>
+        <button className="btn btn-light table-action" type="button" onClick={onBack}>
+          Back to Repair Request
+        </button>
+      </section>
+
+      <section className="grid-2">
+        <div className="card booking-detail-card">
+          <h2>Customer Information</h2>
+          <DetailRow label="Customer" value={request.customerName || request.customerId || 'Customer'} />
+          <DetailRow label="Contact Number" value={request.customerContactNumber || 'Not available'} />
+          <DetailRow label="Complete Address" value={request.fullAddress || 'Not set'} />
+        </div>
+
+        <div className="card booking-detail-card">
+          <h2>Repair Request</h2>
+          <DetailRow label="Reference" value={request.bookingReference} />
+          <DetailRow label="Status" value={<span className={`badge ${statusClass(request.bookingStatus)}`}>{formatServiceName(request.bookingStatus || 'PENDING')}</span>} />
+          <DetailRow label="Device Type" value={request.deviceBrand} />
+          <DetailRow label="Device Model" value={request.deviceModel} />
+          <DetailRow label="Repair Issue" value={formatServiceName(request.repairCategory)} />
+          <DetailRow label="Issue Description" value={request.issueDescription || 'Not provided'} />
+          <DetailRow label="Payment Method" value={formatServiceName(request.paymentMethod || 'CASH')} />
+          <DetailRow label="Preferred Schedule" value={formatPreferredSchedule(request)} />
+          <DetailRow label="Created At" value={formatDateTime(request.createdAt)} />
+        </div>
+      </section>
+
+      <section className="card booking-detail-map">
+        <GoogleMapPreview
+          title="Pinned Location"
+          bookingForm={mapBooking}
+          useAddressFallback
+        />
+      </section>
+    </>
+  )
 }
 
 function BookingDetailsPage({ booking, onBack }) {
@@ -2313,10 +3625,11 @@ function BookingDetailsPage({ booking, onBack }) {
         <div className="card booking-detail-card">
           <h2>Repair Request</h2>
           <DetailRow label="Reference" value={booking.bookingReference} />
-          <DetailRow label="Status" value={<span className={`badge ${statusClass(booking.bookingStatus)}`}>{booking.bookingStatus || 'PENDING'}</span>} />
+          <DetailRow label="Status" value={<span className={`badge ${statusClass(booking.bookingStatus)}`}>{formatServiceName(booking.bookingStatus || 'PENDING')}</span>} />
           <DetailRow label="Device Type" value={booking.deviceBrand} />
           <DetailRow label="Device Model" value={booking.deviceModel} />
           <DetailRow label="Repair Issue" value={formatServiceName(booking.repairCategory)} />
+          <DetailRow label="Payment Method" value={formatServiceName(booking.paymentMethod || 'CASH')} />
           <DetailRow label="Issue Description" value={booking.issueDescription} />
         </div>
 
@@ -2332,7 +3645,7 @@ function BookingDetailsPage({ booking, onBack }) {
       </section>
 
       <section className="card booking-detail-map">
-        <GoogleMapPreview
+        <MapboxMapPreview
           title="Pinned Location"
           bookingForm={mapBooking}
           useAddressFallback
@@ -2446,8 +3759,9 @@ function statusClass(status) {
   const normalized = String(status || '').toLowerCase()
 
   if (normalized === 'completed') return 'completed'
+  if (normalized === 'on_the_way') return 'on-the-way'
   if (normalized === 'assigned') return 'assigned'
-  if (normalized === 'in_progress') return 'progress'
+  if (normalized === 'approved') return 'approved'
   if (normalized === 'cancelled') return 'cancelled'
   return 'pending'
 }
@@ -2462,7 +3776,6 @@ function AuthIntro({ view }) {
 
   return (
     <section className="left-panel">
-      <div className="logo-box">{isAdmin ? 'A' : isTechnician ? 'T' : 'C'}</div>
       <h1>
         {isAdmin
           ? 'Manage bookings and technician assignment.'
@@ -2541,7 +3854,26 @@ function StatusMessage({ message }) {
   return <div className={`status-message ${message.type}`}>{message.text}</div>
 }
 
+function TrashIcon() {
+  return (
+    <svg aria-hidden="true" className="trash-icon" focusable="false" viewBox="0 0 24 24">
+      <path d="M9 3h6l1 2h4v2H4V5h4l1-2z" />
+      <path d="M6 9h12l-1 12H7L6 9zm4 2v8h2v-8h-2zm4 0v8h2v-8h-2z" />
+    </svg>
+  )
+}
+
+function CheckIcon() {
+  return (
+    <svg aria-hidden="true" className="button-icon" focusable="false" viewBox="0 0 24 24">
+      <path d="M9.2 16.6 4.9 12.3l1.4-1.4 2.9 2.9 8.5-8.5 1.4 1.4-9.9 9.9z" />
+    </svg>
+  )
+}
+
 function ActionModal({ modal, onClose }) {
+  const isSuccess = modal.type === 'success'
+
   return (
     <div className="modal-backdrop" role="presentation">
       <section
@@ -2550,14 +3882,43 @@ function ActionModal({ modal, onClose }) {
         className={`action-modal ${modal.type}`}
         role="dialog"
       >
-        <div className="modal-icon" aria-hidden="true">
-          {modal.type === 'success' ? 'OK' : '!'}
-        </div>
+        <button className="modal-close" type="button" aria-label="Close modal" onClick={onClose}>
+          &times;
+        </button>
+        <div className="modal-icon" aria-hidden="true" data-icon={isSuccess ? 'success' : 'error'} />
         <h2 id="action-modal-title">{modal.title}</h2>
         <p>{modal.text}</p>
         <button className="btn" type="button" onClick={onClose}>
-          OK
+          Okay
         </button>
+      </section>
+    </div>
+  )
+}
+
+function ConfirmationModal({ modal, onCancel, onConfirm }) {
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section
+        aria-labelledby="confirmation-modal-title"
+        aria-modal="true"
+        className="action-modal confirm"
+        role="dialog"
+      >
+        <button className="modal-close" type="button" aria-label="Close confirmation modal" onClick={onCancel}>
+          &times;
+        </button>
+        <div className="modal-icon" aria-hidden="true" data-icon="confirm" />
+        <h2 id="confirmation-modal-title">{modal.title}</h2>
+        <p>{modal.text}</p>
+        <div className="modal-actions">
+          <button className="btn btn-light" type="button" onClick={onCancel}>
+            No
+          </button>
+          <button className="btn" type="button" onClick={onConfirm}>
+            Yes
+          </button>
+        </div>
       </section>
     </div>
   )

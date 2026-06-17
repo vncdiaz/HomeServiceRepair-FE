@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="blueGrad" x1="220" y1="120" x2="820" y2="880" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2F6BFF"/>
+      <stop offset="1" stop-color="#1557E6"/>
+    </linearGradient>
+    <linearGradient id="navyGrad" x1="270" y1="250" x2="720" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#111827"/>
+      <stop offset="1" stop-color="#0B1220"/>
+    </linearGradient>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#0B1220" flood-opacity="0.18"/>
+    </filter>
+  </defs>
+
+  <!-- transparent background -->
+
+  <!-- House roof -->
+  <path d="M188 397 L512 166 L836 397 L761 397 L512 222 L263 397 Z" fill="url(#blueGrad)"/>
+  <path d="M278 402 L278 686 L376 686 L376 494 L648 494 L648 686 L746 686 L746 402 L512 236 Z"
+        fill="none" stroke="#0B1220" stroke-width="28" stroke-linejoin="round" opacity="0.96"/>
+
+  <!-- Chimney -->
+  <path d="M283 290 L348 290 L348 350 L283 394 Z" fill="url(#blueGrad)"/>
+
+  <!-- Window -->
+  <g fill="url(#blueGrad)">
+    <rect x="477" y="304" width="32" height="32" rx="4"/>
+    <rect x="518" y="304" width="32" height="32" rx="4"/>
+    <rect x="477" y="345" width="32" height="32" rx="4"/>
+    <rect x="518" y="345" width="32" height="32" rx="4"/>
+  </g>
+
+  <!-- Phone -->
+  <g filter="url(#softShadow)">
+    <rect x="370" y="365" width="284" height="414" rx="54" fill="#0B1220"/>
+    <rect x="398" y="403" width="228" height="310" rx="34" fill="#FFFFFF"/>
+    <path d="M459 374 H565 Q558 397 540 397 H484 Q466 397 459 374 Z" fill="#0B1220"/>
+    <rect x="490" y="388" width="52" height="9" rx="5" fill="#FFFFFF"/>
+    <circle cx="512" cy="738" r="22" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Repair tools -->
+  <g transform="translate(0,0)">
+    <!-- screwdriver -->
+    <path d="M565 555 L704 416 L733 445 L594 584 Z" fill="#0B1220"/>
+    <path d="M704 416 L746 374 L764 392 L733 445 Z" fill="#0B1220"/>
+    <rect x="430" y="585" width="170" height="55" rx="24" transform="rotate(-45 515 612)" fill="url(#blueGrad)"/>
+    <rect x="450" y="603" width="105" height="10" rx="5" transform="rotate(-45 502 608)" fill="#DCE7FF"/>
+    <!-- wrench -->
+    <path d="M413 469
+             C390 492 386 527 404 553
+             L453 504
+             L493 544
+             L443 593
+             C470 611 506 607 529 584
+             C562 551 562 498 529 465
+             C496 432 446 436 413 469Z"
+          fill="url(#blueGrad)"/>
+  </g>
+
+  <!-- Swoosh -->
+  <path d="M226 687
+           C341 773 590 742 755 605
+           C809 560 842 512 851 469
+           C863 590 709 724 512 771
+           C374 804 266 774 226 687Z"
+        fill="url(#blueGrad)" opacity="0.98"/>
+  <path d="M227 688
+           C344 753 565 727 730 610"
+        fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" opacity="0.45"/>
+</svg>

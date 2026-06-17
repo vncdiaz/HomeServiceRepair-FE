@@ -10,6 +10,7 @@ export const initialBookingForm = {
   longitude: '',
   preferredDate: '',
   preferredTime: '',
+  paymentMethod: 'CASH',
 }
 
 export function getEmptyBookingForm() {
