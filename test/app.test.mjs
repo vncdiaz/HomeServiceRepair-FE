@@ -128,7 +128,7 @@ test('renders the customer login page', () => {
 test('renders login feedback as a modal instead of an inline page message', () => {
   const html = renderApp({
     initialActionModal: {
-      type: 'error',
+      type: 'session-expired',
       title: 'Session Expired',
       text: 'Your session expired. Please log in again.',
     },
@@ -136,6 +136,8 @@ test('renders login feedback as a modal instead of an inline page message', () =
   })
 
   assert.match(html, /role="dialog"/)
+  assert.match(html, /action-modal session-expired/)
+  assert.match(html, /data-icon="session-expired"/)
   assert.match(html, /Session Expired/)
   assert.match(html, /Your session expired\. Please log in again\./)
   assert.doesNotMatch(html, /status-message/)
@@ -245,6 +247,11 @@ test('expired stored sessions return to the public customer landing page', () =>
   const html = renderToString(React.createElement(App))
 
   assert.match(html, /Phone Repair Home Service/)
+  assert.match(html, /role="dialog"/)
+  assert.match(html, /action-modal session-expired/)
+  assert.match(html, /data-icon="session-expired"/)
+  assert.match(html, /Session Expired/)
+  assert.match(html, /Your session expired\. Please log in again\./)
   assert.doesNotMatch(html, /Book Repair/)
   assert.equal(storage.has('hsr.customer.session'), false)
 })
@@ -320,6 +327,7 @@ test('renders my bookings with a view action and booking details page', () => {
     preferredTime: '21:49:00',
     bookingStatus: 'PENDING',
     createdAt: '2026-06-13T10:00:00',
+    updatedAt: '2026-06-20T08:30:00',
   }
   const laterBooking = {
     ...sampleBooking,
@@ -332,6 +340,7 @@ test('renders my bookings with a view action and booking details page', () => {
     preferredTime: '09:00:00',
     technicianName: 'Maria Reyes',
     bookingStatus: 'APPROVED',
+    updatedAt: '2026-06-19T08:30:00',
   }
   const assignedBooking = {
     ...sampleBooking,
@@ -341,6 +350,7 @@ test('renders my bookings with a view action and booking details page', () => {
     preferredTime: '13:00:00',
     technicianName: 'Rico Santos',
     bookingStatus: 'ASSIGNED',
+    updatedAt: '2026-06-17T08:30:00',
   }
   const onTheWayBooking = {
     ...sampleBooking,
@@ -350,6 +360,7 @@ test('renders my bookings with a view action and booking details page', () => {
     preferredTime: '11:00:00',
     technicianName: 'Adrian Santos',
     bookingStatus: 'ON_THE_WAY',
+    updatedAt: '2026-06-18T08:30:00',
   }
 
   storage.set('hsr.customer.session', JSON.stringify({
@@ -380,14 +391,16 @@ test('renders my bookings with a view action and booking details page', () => {
   assert.match(listHtml, /Adrian Santos/)
   assert.doesNotMatch(listHtml, /Maria Reyes/)
   assert.match(listHtml, /Date and Time/)
-  assert.match(listHtml, /2026-06-16 21:49/)
-  assert.match(listHtml, /2026-06-18 09:00/)
+  assert.match(listHtml, /Jun 16, 2026 21:49/)
+  assert.match(listHtml, /Jun 18, 2026 09:00/)
   assert.match(listHtml, /class="reference-link"/)
   assert.match(listHtml, /aria-label="Edit booking BK-20260616214900"/)
   assert.match(listHtml, /aria-label="Delete booking BK-20260616214900"/)
   assert.match(listHtml, /aria-label="Edit booking BK-20260618090000"[^>]+disabled/)
   assert.match(listHtml, /aria-label="Delete booking BK-20260618090000"[^>]+disabled/)
-  assert.ok(listHtml.indexOf('BK-20260618090000') < listHtml.indexOf('BK-20260616214900'))
+  assert.ok(listHtml.indexOf('BK-20260616214900') < listHtml.indexOf('BK-20260618090000'))
+  assert.ok(listHtml.indexOf('BK-20260618090000') < listHtml.indexOf('BK-20260618110000'))
+  assert.ok(listHtml.indexOf('BK-20260618110000') < listHtml.indexOf('BK-20260618130000'))
 
   storage.set('hsr.customer.session', JSON.stringify({
     token: 'jwt-token',
@@ -486,7 +499,7 @@ test('renders pending repair requests for admin users', () => {
   assert.match(html, /09170000000/)
   assert.match(html, /Samsung Galaxy A55/)
   assert.match(html, /Screen Repair/)
-  assert.match(html, /2026-06-18 09:00/)
+  assert.match(html, /Jun 18, 2026 09:00/)
   assert.match(html, /Approve request/)
   assert.match(html, /Cancel request/)
   assert.match(html, /button-icon/)
@@ -617,6 +630,7 @@ test('renders admin technicians CRUD controls and schedules', () => {
     technicianId: 'tech-1',
     firstName: 'Adrian',
     lastName: 'Santos',
+    profilePhoto: 'data:image/png;base64,abc123',
     contactNumber: '0917-100-0001',
     area: 'General Trias',
     specialization: 'Screen Repair',
@@ -653,16 +667,50 @@ test('renders admin technicians CRUD controls and schedules', () => {
     initialModule: 'technicians',
     initialTechnicians: [technician, splitScheduleTechnician],
   }))
+  const addTechnicianHtml = renderToString(React.createElement(App, {
+    initialModule: 'technicians',
+    initialTechnicianMode: 'add',
+    initialTechnicians: [technician, splitScheduleTechnician],
+  }))
+  const viewTechnicianHtml = renderToString(React.createElement(App, {
+    initialModule: 'technicians',
+    initialTechnicianMode: 'view',
+    initialTechnicians: [technician],
+  }))
+  const reportsHtml = renderToString(React.createElement(App, {
+    initialModule: 'reports',
+  }))
 
   assert.match(html, /Technicians/)
   assert.match(techniciansHtml, /Add Technician/)
+  assert.match(techniciansHtml, /Search Technician/)
+  assert.match(techniciansHtml, /Search technician name/)
   assert.match(techniciansHtml, /Technician List/)
   assert.match(techniciansHtml, /Available Schedule/)
+  assert.doesNotMatch(techniciansHtml, /<th>Specialization<\/th>/)
+  assert.doesNotMatch(techniciansHtml, /Screen Repair/)
+  assert.doesNotMatch(techniciansHtml, /Battery Repair/)
   assert.match(techniciansHtml, /Monday to Friday 09:00-17:00/)
   assert.match(techniciansHtml, /Monday 08:00-12:00, Tuesday 13:00-18:00/)
   assert.match(techniciansHtml, /class="reference-link"/)
   assert.match(techniciansHtml, /aria-label="Edit technician Adrian Santos"/)
   assert.match(techniciansHtml, /aria-label="Delete technician Adrian Santos"/)
+  assert.match(addTechnicianHtml, /Complete technician profile and availability details\./)
+  assert.match(addTechnicianHtml, /Back to Technicians/)
+  assert.match(addTechnicianHtml, /type="email"/)
+  assert.doesNotMatch(addTechnicianHtml, /Temporary password/)
+  assert.doesNotMatch(addTechnicianHtml, /name="password"/)
+  assert.match(addTechnicianHtml, /Technician Picture/)
+  assert.match(addTechnicianHtml, /type="file"[^>]+accept="image\/\*"/)
+  assert.match(addTechnicianHtml, />Save<\/button>/)
+  assert.doesNotMatch(addTechnicianHtml, /Save Technician/)
+  assert.doesNotMatch(addTechnicianHtml, /Technician List/)
+  assert.doesNotMatch(addTechnicianHtml, /Search Technician/)
+  assert.match(viewTechnicianHtml, /Technician Details/)
+  assert.match(viewTechnicianHtml, /src="data:image\/png;base64,abc123"/)
+  assert.match(viewTechnicianHtml, /alt="Adrian Santos profile"/)
+  assert.match(reportsHtml, /Repair Completion Reports/)
+  assert.doesNotMatch(reportsHtml, /Report Analytics/)
 })
 
 test('renders technician modules after technician session login', () => {
@@ -766,6 +814,33 @@ test('renders technician modules after technician session login', () => {
   assert.match(statusHtml, /Technician is going to the customer house\./)
 })
 
+test('renders forced technician password change modal on the technician login page', () => {
+  storage.set('hsr.customer.session', JSON.stringify({
+    token: 'jwt-token',
+    email: 'tech@example.com',
+    role: 'TECHNICIAN',
+    forcePasswordChange: true,
+    technician: {
+      technicianId: 'tech-1',
+      firstName: 'Adrian',
+      lastName: 'Santos',
+    },
+  }))
+
+  const html = renderToString(React.createElement(App))
+
+  assert.match(html, /staff-login-page/)
+  assert.match(html, /Technician Login/)
+  assert.doesNotMatch(html, /Route Preview/)
+  assert.doesNotMatch(html, /No assigned job yet/)
+  assert.match(html, /Change Temporary Password/)
+  assert.match(html, /Create a new password before continuing to your technician dashboard\./)
+  assert.match(html, /New Password/)
+  assert.match(html, /Confirm Password/)
+  assert.match(html, /Save Password/)
+  assert.doesNotMatch(html, /aria-label="Close modal"/)
+})
+
 test('renders technician dashboard when login response has no technician profile', () => {
   storage.set('hsr.customer.session', JSON.stringify({
     token: 'jwt-token',
@@ -788,19 +863,60 @@ test('renders sidebar customer modules from the guide', () => {
       customerId: 'customer-1',
       firstName: 'Ada',
       lastName: 'Lovelace',
-      contactNumber: '0917-000-0000',
+      contactNumber: '09170000000',
       address: 'General Trias, Cavite',
     },
   }))
+  const completedBooking = {
+    bookingId: 'booking-1',
+    bookingReference: 'BK-20260618090000',
+    repairCategory: 'SCREEN_REPAIR',
+    technicianName: 'Adrian Santos',
+    bookingStatus: 'COMPLETED',
+  }
 
   const booking = renderToString(React.createElement(App, { initialModule: 'book-repair' }))
-  const feedback = renderToString(React.createElement(App, { initialModule: 'feedback' }))
+  const feedback = renderToString(React.createElement(App, { initialModule: 'feedback', initialBookings: [completedBooking] }))
   const profile = renderToString(React.createElement(App, { initialModule: 'profile' }))
 
   assert.match(booking, /Payment Method/)
   assert.doesNotMatch(booking, />Payment<\/button>/)
   assert.match(feedback, /Rating and Feedback/)
+  assert.match(feedback, /Completed Booking/)
+  assert.match(textContent(feedback), /BK-20260618090000 - Screen Repair/)
+  assert.match(feedback, /role="radiogroup"/)
+  assert.match(feedback, /aria-label="5 stars"/)
+  assert.doesNotMatch(feedback, /id="feedbackRating"/)
+  assert.match(feedback, /Submit Feedback/)
   assert.match(feedback, /Feedback History/)
+  assert.match(feedback, /No feedback submitted yet/)
   assert.match(profile, /Customer Profile/)
   assert.match(profile, /Account Information/)
+  assert.match(profile, /First Name/)
+  assert.match(profile, /Last Name/)
+  assert.match(profile, /09170000000/)
+  assert.match(profile, /Save Profile/)
+})
+
+test('renders feedback load errors inline without opening an error modal', () => {
+  storage.set('hsr.customer.session', JSON.stringify({
+    token: 'jwt-token',
+    email: 'ada@example.com',
+    customer: {
+      customerId: 'customer-1',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      contactNumber: '09170000000',
+      address: 'General Trias, Cavite',
+    },
+  }))
+
+  const html = renderToString(React.createElement(App, {
+    initialFeedbackLoadError: 'Unable to load feedback history.',
+    initialModule: 'feedback',
+  }))
+
+  assert.match(html, /Unable to load feedback history\./)
+  assert.match(html, /class="inline-error"/)
+  assert.doesNotMatch(html, /action-modal error/)
 })

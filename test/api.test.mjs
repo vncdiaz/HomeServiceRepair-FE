@@ -3,11 +3,17 @@ import { afterEach, test } from 'node:test'
 
 import {
   assignTechnicianToBooking,
+  changeTechnicianPassword,
   createBooking,
+  createFeedback,
+  createTechnician,
   deleteBooking,
+  deleteTechnician,
   forgotCustomerPassword,
   getAllBookings,
   getCustomerBookings,
+  getCustomerFeedbacks,
+  getTechnicians,
   isUnauthorizedError,
   loginAdmin,
   loginCustomer,
@@ -18,6 +24,8 @@ import {
   searchLocationSuggestions,
   updateBooking,
   updateBookingStatus,
+  updateCustomerProfile,
+  updateTechnician,
   verifyCustomerOtp,
 } from '../src/api.js'
 
@@ -106,12 +114,17 @@ test('customer registration, verification, and password reset use auth endpoints
     otpCode: '123456',
     newPassword: 'new-secret',
   })
+  await changeTechnicianPassword({
+    email: 'tech@example.com',
+    newPassword: 'new-tech-secret',
+  })
 
   assert.deepEqual(paths, [
     'http://localhost:8080/auth/register/customer',
     'http://localhost:8080/auth/verify-otp',
     'http://localhost:8080/auth/customer/forgot-password',
     'http://localhost:8080/auth/customer/reset-password',
+    'http://localhost:8080/auth/technician/change-password',
   ])
 })
 
@@ -151,6 +164,68 @@ test('booking requests include bearer authorization', async () => {
   assert.equal(calls[6][1].method, 'POST')
   assert.equal(calls[6][1].headers.Authorization, 'Bearer token-7')
   assert.equal(calls[6][1].body, JSON.stringify({ bookingStatus: 'APPROVED' }))
+})
+
+test('technician add, edit, and delete requests use admin endpoints without password payloads', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return mockJsonResponse({ success: true, message: 'OK', data: {} })
+  }
+  const technician = {
+    email: 'tech@example.com',
+    password: 'should-not-be-sent',
+    firstName: 'Adrian',
+    lastName: 'Santos',
+    contactNumber: '09171234567',
+    area: 'General Trias',
+    specialization: 'Screen Repair',
+    availabilityStatus: 'AVAILABLE',
+    availableDays: 'Monday',
+    availableStartTime: '09:00',
+    availableEndTime: '17:00',
+  }
+
+  await getTechnicians('token-1')
+  await createTechnician(technician, 'token-2')
+  await updateTechnician('tech-1', technician, 'token-3')
+  await deleteTechnician('tech-1', 'token-4')
+
+  assert.equal(calls[0][0], 'http://localhost:8080/technicians')
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer token-1')
+  assert.equal(calls[1][0], 'http://localhost:8080/technicians')
+  assert.equal(calls[1][1].method, 'POST')
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer token-2')
+  assert.equal(JSON.parse(calls[1][1].body).password, undefined)
+  assert.equal(calls[2][0], 'http://localhost:8080/technicians/tech-1')
+  assert.equal(calls[2][1].method, 'PUT')
+  assert.equal(calls[2][1].headers.Authorization, 'Bearer token-3')
+  assert.equal(JSON.parse(calls[2][1].body).password, undefined)
+  assert.equal(calls[3][0], 'http://localhost:8080/technicians/tech-1')
+  assert.equal(calls[3][1].method, 'DELETE')
+  assert.equal(calls[3][1].headers.Authorization, 'Bearer token-4')
+})
+
+test('customer profile and feedback requests use customer endpoints', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return mockJsonResponse({ success: true, message: 'OK', data: {} })
+  }
+
+  await updateCustomerProfile('customer-1', { firstName: 'Ada' }, 'token-1')
+  await getCustomerFeedbacks('customer-1', 'token-2')
+  await createFeedback({ bookingId: 'booking-1', customerId: 'customer-1', rating: 5, comment: 'Great service.' }, 'token-3')
+
+  assert.equal(calls[0][0], 'http://localhost:8080/customers/customer-1')
+  assert.equal(calls[0][1].method, 'PUT')
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer token-1')
+  assert.equal(calls[0][1].body, JSON.stringify({ firstName: 'Ada' }))
+  assert.equal(calls[1][0], 'http://localhost:8080/feedbacks/customer/customer-1')
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer token-2')
+  assert.equal(calls[2][0], 'http://localhost:8080/feedbacks')
+  assert.equal(calls[2][1].method, 'POST')
+  assert.equal(calls[2][1].headers.Authorization, 'Bearer token-3')
 })
 
 test('searchLocationCoordinates returns address and hidden booking coordinates', async () => {

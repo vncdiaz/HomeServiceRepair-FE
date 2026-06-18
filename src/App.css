@@ -1109,6 +1109,30 @@ button:disabled {
   gap: 16px;
 }
 
+.technician-photo-upload {
+  display: grid;
+  gap: 10px;
+}
+
+.technician-photo-upload label {
+  color: var(--dark);
+  font-weight: 900;
+}
+
+.technician-photo-preview,
+.technician-view-photo img {
+  width: 132px;
+  height: 132px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: #eff6ff;
+}
+
+.technician-view-photo {
+  margin-bottom: 18px;
+}
+
 .weekly-availability {
   display: grid;
   gap: 18px;
@@ -1364,6 +1388,26 @@ button:disabled {
   margin-top: 6px;
 }
 
+.technician-list-header {
+  align-items: end;
+}
+
+.technician-search {
+  min-width: min(360px, 100%);
+}
+
+.technician-search label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--dark);
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.technician-search input {
+  width: 100%;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -1540,6 +1584,25 @@ th {
   transform: none;
 }
 
+.action-modal.session-expired {
+  border-color: #bfdbfe;
+  box-shadow: 0 28px 80px rgba(37, 99, 235, 0.2);
+}
+
+.modal-icon[data-icon="session-expired"] {
+  background: var(--blue);
+}
+
+.modal-icon[data-icon="session-expired"]::before {
+  content: "";
+  width: 28px;
+  height: 28px;
+  border: 6px solid white;
+  border-radius: 50%;
+  border-left-color: transparent;
+  transform: rotate(35deg);
+}
+
 .action-modal h2 {
   color: var(--dark);
   margin-bottom: 12px;
@@ -1564,6 +1627,34 @@ th {
 
 .action-modal.error .btn {
   background: var(--danger);
+}
+
+.action-modal.session-expired .btn {
+  background: var(--blue);
+}
+
+.force-password-modal {
+  text-align: left;
+}
+
+.force-password-modal .modal-icon,
+.force-password-modal h2,
+.force-password-modal p {
+  text-align: center;
+}
+
+.force-password-modal .btn {
+  width: 100%;
+  margin-top: 18px;
+}
+
+.force-password-error {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  color: var(--danger);
+  background: #fee2e2;
+  font-weight: 900;
 }
 
 .modal-actions {
@@ -1690,6 +1781,44 @@ th {
   color: #f59e0b;
   font-size: 42px;
   margin: 16px 0;
+}
+
+.field-label {
+  color: var(--text);
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.inline-error {
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.rating-stars {
+  display: flex;
+  gap: 6px;
+}
+
+.rating-stars button {
+  background: transparent;
+  border: 0;
+  color: #cbd5e1;
+  cursor: pointer;
+  font-size: 38px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.rating-stars button.active,
+.rating-stars button:hover,
+.rating-stars button:hover ~ button {
+  color: #f59e0b;
+}
+
+.rating-stars button:hover ~ button {
+  color: #cbd5e1;
 }
 
 .profile {

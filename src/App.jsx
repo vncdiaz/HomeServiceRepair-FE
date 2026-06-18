@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   assignTechnicianToBooking,
+  changeTechnicianPassword,
   createBooking,
+  createFeedback,
   createTechnician,
   deleteBooking,
   deleteTechnician,
   forgotCustomerPassword,
   getAllBookings,
   getCustomerBookings,
+  getCustomerFeedbacks,
   getTechnicianBookings,
   getTechnicians,
   isUnauthorizedError,
@@ -19,6 +22,7 @@ import {
   searchLocationSuggestions,
   updateBooking,
   updateBookingStatus,
+  updateCustomerProfile,
   updateTechnician,
   verifyCustomerOtp,
 } from './api'
@@ -58,11 +62,23 @@ const initialResetForm = {
   confirmPassword: '',
 }
 
+const initialForcePasswordForm = {
+  newPassword: '',
+  confirmPassword: '',
+}
+
+const initialFeedbackForm = {
+  bookingId: '',
+  rating: '5',
+  comment: '',
+}
+
 const initialTechnicianForm = {
   email: '',
   password: '',
   firstName: '',
   lastName: '',
+  profilePhoto: '',
   contactNumber: '',
   area: '',
   specialization: '',
@@ -98,23 +114,29 @@ const defaultMapboxLocation = {
   label: 'General Trias Cavite Philippines',
 }
 
-function getStoredSession() {
+const sessionExpiredModal = {
+  type: 'session-expired',
+  title: 'Session Expired',
+  text: 'Your session expired. Please log in again.',
+}
+
+function getStoredSessionState() {
   const saved = localStorage.getItem('hsr.customer.session')
 
-  if (!saved) return null
+  if (!saved) return { expired: false, session: null }
 
   try {
     const storedSession = JSON.parse(saved)
 
     if (isSessionExpired(storedSession)) {
       localStorage.removeItem('hsr.customer.session')
-      return null
+      return { expired: true, session: null }
     }
 
-    return storedSession
+    return { expired: false, session: storedSession }
   } catch {
     localStorage.removeItem('hsr.customer.session')
-    return null
+    return { expired: false, session: null }
   }
 }
 
@@ -358,8 +380,18 @@ function bookingToForm(booking) {
   }
 }
 
+function customerToProfileForm(customer) {
+  return {
+    firstName: customer?.firstName || '',
+    lastName: customer?.lastName || '',
+    contactNumber: customer?.contactNumber || '',
+    address: customer?.address || '',
+  }
+}
+
 function getInitialView(initialView, session, initialPath) {
   if (initialView) return initialView
+  if (session && getSessionRole(session) === 'TECHNICIAN' && session.forcePasswordChange) return 'technician-login'
   if (session) return 'dashboard'
 
   const pathname = initialPath || globalThis.location?.pathname || '/'
@@ -378,14 +410,21 @@ function getPublicEntryView() {
   return pathname.startsWith('/phoneRepairAdmin') ? 'staff-landing' : 'landing'
 }
 
-function App({ initialView, initialModule, initialPath, initialBookings = [], initialTechnicians = [], initialConfirmationModal = null, initialActionModal = null } = {}) {
-  const [session, setSession] = useState(getStoredSession)
+function App({ initialView, initialModule, initialPath, initialBookings = [], initialTechnicians = [], initialTechnicianMode, initialConfirmationModal = null, initialActionModal = null, initialFeedbackLoadError = '' } = {}) {
+  const [storedSessionState] = useState(getStoredSessionState)
+  const [session, setSession] = useState(storedSessionState.session)
   const [view, setView] = useState(() => getInitialView(initialView, session, initialPath))
   const [loginForm, setLoginForm] = useState(initialLoginForm)
   const [roleLoginForms, setRoleLoginForms] = useState(initialRoleLoginForms)
   const [registerForm, setRegisterForm] = useState(initialRegisterForm)
   const [forgotForm, setForgotForm] = useState(initialForgotForm)
   const [resetForm, setResetForm] = useState(initialResetForm)
+  const [forcePasswordForm, setForcePasswordForm] = useState(initialForcePasswordForm)
+  const [forcePasswordError, setForcePasswordError] = useState('')
+  const [feedbackForm, setFeedbackForm] = useState(initialFeedbackForm)
+  const [feedbacks, setFeedbacks] = useState([])
+  const [feedbackLoadError, setFeedbackLoadError] = useState(initialFeedbackLoadError)
+  const [profileForm, setProfileForm] = useState(() => customerToProfileForm(storedSessionState.session?.customer))
   const [bookingForm, setBookingForm] = useState(getEmptyBookingForm)
   const [pendingVerification, setPendingVerification] = useState(null)
   const [otpCode, setOtpCode] = useState('')
@@ -393,7 +432,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   const [selectedBooking, setSelectedBooking] = useState(initialBookings[0] || null)
   const [activeModule, setActiveModule] = useState(initialModule || 'dashboard')
   const [message, setMessage] = useState(null)
-  const [actionModal, setActionModal] = useState(initialActionModal)
+  const [actionModal, setActionModal] = useState(initialActionModal || (storedSessionState.expired ? sessionExpiredModal : null))
   const [loading, setLoading] = useState(false)
   const [locationLoading, setLocationLoading] = useState(false)
   const [locationSuggestions, setLocationSuggestions] = useState([])
@@ -411,6 +450,9 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     setSession(null)
     setBookings([])
     setSelectedBooking(null)
+    setFeedbacks([])
+    setFeedbackForm(initialFeedbackForm)
+    setFeedbackLoadError('')
     setLoginForm(initialLoginForm)
     setRoleLoginForms(initialRoleLoginForms)
     setView(getPublicEntryView())
@@ -418,7 +460,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
   const handleExpiredSession = useCallback(() => {
     resetSessionState()
-    setActionModal({ type: 'error', title: 'Session Expired', text: 'Your session expired. Please log in again.' })
+    setActionModal(sessionExpiredModal)
   }, [resetSessionState])
 
   const handleAuthenticatedError = useCallback((error) => {
@@ -462,6 +504,20 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         setMessage({ type: 'error', text: error.message })
       })
   }, [customer?.customerId, handleAuthenticatedError, sessionRole, token])
+
+  useEffect(() => {
+    if (activeModule !== 'feedback' || !token || !customer?.customerId || sessionRole !== 'CUSTOMER') return
+
+    getCustomerFeedbacks(customer.customerId, token)
+      .then((items) => {
+        setFeedbacks(items)
+        setFeedbackLoadError('')
+      })
+      .catch((error) => {
+        if (handleAuthenticatedError(error)) return
+        setFeedbackLoadError(error.message)
+      })
+  }, [activeModule, customer?.customerId, handleAuthenticatedError, sessionRole, token])
 
   function updateForm(setter) {
     return (event) => {
@@ -511,6 +567,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         throw new Error('This login page is only for customer accounts.')
       }
       setSession(response.data)
+      setProfileForm(customerToProfileForm(response.data.customer))
       setView('dashboard')
     } catch (error) {
       showAuthModal('error', 'Login Error', error.message)
@@ -533,10 +590,43 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       if (!isExpectedRole(response.data, expectedRole)) {
         throw new Error(`This login page is only for ${role} accounts.`)
       }
-      setSession({ ...response.data, activeRole: expectedRole })
-      setView('dashboard')
+      const nextSession = { ...response.data, activeRole: expectedRole }
+      setSession(nextSession)
+      setForcePasswordForm(initialForcePasswordForm)
+      setForcePasswordError('')
+      setView(nextSession.forcePasswordChange && expectedRole === 'TECHNICIAN' ? 'technician-login' : 'dashboard')
     } catch (error) {
       showAuthModal('error', 'Login Error', error.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleForceTechnicianPasswordChange(event) {
+    event.preventDefault()
+    setForcePasswordError('')
+
+    if (forcePasswordForm.newPassword !== forcePasswordForm.confirmPassword) {
+      setForcePasswordError('Passwords do not match.')
+      return
+    }
+
+    if (forcePasswordForm.newPassword.trim().length < 8) {
+      setForcePasswordError('Password must be at least 8 characters.')
+      return
+    }
+
+    setLoading(true)
+    try {
+      await changeTechnicianPassword({
+        email: session.email,
+        newPassword: forcePasswordForm.newPassword,
+      })
+      setSession((current) => ({ ...current, forcePasswordChange: false }))
+      setForcePasswordForm(initialForcePasswordForm)
+      setView('dashboard')
+    } catch (error) {
+      setForcePasswordError(error.message)
     } finally {
       setLoading(false)
     }
@@ -586,6 +676,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         otpCode,
       })
       setSession(response.data)
+      setProfileForm(customerToProfileForm(response.data.customer))
       setPendingVerification(null)
       setOtpCode('')
       setView('dashboard')
@@ -743,6 +834,63 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     }
   }
 
+  async function handleSubmitFeedback(event) {
+    event.preventDefault()
+
+    if (!feedbackForm.bookingId) {
+      setActionModal({ type: 'error', title: 'Feedback Error', text: 'Select a completed booking before submitting feedback.' })
+      return
+    }
+    if (!feedbackForm.comment.trim()) {
+      setActionModal({ type: 'error', title: 'Feedback Error', text: 'Feedback comment is required.' })
+      return
+    }
+
+    try {
+      setLoading(true)
+      const response = await createFeedback({
+        bookingId: feedbackForm.bookingId,
+        customerId: customer.customerId,
+        rating: Number(feedbackForm.rating),
+        comment: feedbackForm.comment,
+      }, token)
+      setFeedbacks((current) => [response.data, ...current])
+      setFeedbackForm(initialFeedbackForm)
+      setActionModal({ type: 'success', title: 'Feedback Submitted', text: response.message })
+    } catch (error) {
+      if (handleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Feedback Error', text: error.message })
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleUpdateProfile(event) {
+    event.preventDefault()
+
+    if (!profileForm.firstName.trim() || !profileForm.lastName.trim() || !profileForm.contactNumber.trim() || !profileForm.address.trim()) {
+      setActionModal({ type: 'error', title: 'Profile Error', text: 'All profile fields are required.' })
+      return
+    }
+    if (!/^\d{11}$/.test(profileForm.contactNumber.trim())) {
+      setActionModal({ type: 'error', title: 'Profile Error', text: 'Contact number must be exactly 11 digits.' })
+      return
+    }
+
+    try {
+      setLoading(true)
+      const response = await updateCustomerProfile(customer.customerId, profileForm, token)
+      setSession((current) => ({ ...current, customer: response.data }))
+      setProfileForm(customerToProfileForm(response.data))
+      setActionModal({ type: 'success', title: 'Profile Updated', text: response.message })
+    } catch (error) {
+      if (handleAuthenticatedError(error)) return
+      setActionModal({ type: 'error', title: 'Profile Error', text: error.message })
+    } finally {
+      setLoading(false)
+    }
+  }
+
   async function handleSearchBookingLocation() {
     const pinnedCoordinates = parsePinnedLocationCoordinates(bookingForm.mapSearch)
 
@@ -836,7 +984,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   }
 
   if (session && view === 'dashboard' && sessionRole === 'ADMIN') {
-    return <RoleDashboard initialConfirmationModal={initialConfirmationModal} initialModule={initialModule} initialRepairRequests={initialBookings} initialTechnicians={initialTechnicians} role="admin" session={session} message={message} onLogout={handleLogout} onSessionExpired={handleExpiredSession} />
+    return <RoleDashboard initialConfirmationModal={initialConfirmationModal} initialModule={initialModule} initialRepairRequests={initialBookings} initialTechnicianMode={initialTechnicianMode} initialTechnicians={initialTechnicians} role="admin" session={session} message={message} onLogout={handleLogout} onSessionExpired={handleExpiredSession} />
   }
 
   if (session && view === 'dashboard' && sessionRole === 'TECHNICIAN') {
@@ -923,10 +1071,34 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
             />
           )}
 
-          {activeModule === 'feedback' && <FeedbackPage />}
+          {activeModule === 'feedback' && (
+            <FeedbackPage
+              bookings={bookings}
+              feedbackForm={feedbackForm}
+              feedbackLoadError={feedbackLoadError}
+              feedbacks={feedbacks}
+              loading={loading}
+              onChange={updateForm(setFeedbackForm)}
+              onRatingChange={(rating) => setFeedbackForm((current) => ({ ...current, rating: String(rating) }))}
+              onSubmit={handleSubmitFeedback}
+            />
+          )}
 
           {activeModule === 'profile' && (
-            <ProfilePage customer={customer} email={session.email} customerName={customerName} />
+            <ProfilePage
+              customerName={customerName}
+              email={session.email}
+              loading={loading}
+              onChange={(event) => {
+                const { name, value } = event.target
+                setProfileForm((current) => ({
+                  ...current,
+                  [name]: name === 'contactNumber' ? value.replace(/\D/g, '').slice(0, 11) : value,
+                }))
+              }}
+              onSubmit={handleUpdateProfile}
+              profileForm={profileForm}
+            />
           )}
         </main>
 
@@ -942,19 +1114,35 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
   if (view === 'landing') {
     return (
-      <LandingPage
-        onLogin={() => setView('login')}
-        onRegister={() => setView('register')}
-      />
+      <>
+        <LandingPage
+          onLogin={() => setView('login')}
+          onRegister={() => setView('register')}
+        />
+        {actionModal && (
+          <ActionModal
+            modal={actionModal}
+            onClose={() => setActionModal(null)}
+          />
+        )}
+      </>
     )
   }
 
   if (view === 'staff-landing') {
     return (
-      <StaffLandingPage
-        onAdminLogin={() => setView('admin-login')}
-        onTechnicianLogin={() => setView('technician-login')}
-      />
+      <>
+        <StaffLandingPage
+          onAdminLogin={() => setView('admin-login')}
+          onTechnicianLogin={() => setView('technician-login')}
+        />
+        {actionModal && (
+          <ActionModal
+            modal={actionModal}
+            onClose={() => setActionModal(null)}
+          />
+        )}
+      </>
     )
   }
 
@@ -985,6 +1173,15 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
           <ActionModal
             modal={actionModal}
             onClose={() => setActionModal(null)}
+          />
+        )}
+        {role === 'technician' && session?.forcePasswordChange && (
+          <ForcePasswordChangeModal
+            error={forcePasswordError}
+            form={forcePasswordForm}
+            loading={loading}
+            onChange={updateForm(setForcePasswordForm)}
+            onSubmit={handleForceTechnicianPasswordChange}
           />
         )}
       </main>
@@ -1508,7 +1705,7 @@ function RoleLoginForm({ role, form, loading, onBack, onChange, onSubmit }) {
   )
 }
 
-function RoleDashboard({ initialConfirmationModal = null, initialModule, initialRepairRequests = [], initialTechnicians, role, session, message, onLogout, onSessionExpired }) {
+function RoleDashboard({ initialConfirmationModal = null, initialModule, initialRepairRequests = [], initialTechnicianMode, initialTechnicians, role, session, message, onLogout, onSessionExpired }) {
   const isAdmin = role === 'admin'
   const [activeModule, setActiveModule] = useState(initialModule || 'dashboard')
   const [repairRequests, setRepairRequests] = useState(initialRepairRequests)
@@ -1517,8 +1714,8 @@ function RoleDashboard({ initialConfirmationModal = null, initialModule, initial
   const [assignTechnicianForm, setAssignTechnicianForm] = useState(initialAssignTechnicianForm)
   const [technicians, setTechnicians] = useState(initialTechnicians || [])
   const [technicianForm, setTechnicianForm] = useState(initialTechnicianForm)
-  const [selectedTechnician, setSelectedTechnician] = useState(null)
-  const [technicianMode, setTechnicianMode] = useState('list')
+  const [selectedTechnician, setSelectedTechnician] = useState(initialTechnicianMode === 'view' ? initialTechnicians?.[0] || null : null)
+  const [technicianMode, setTechnicianMode] = useState(initialTechnicianMode || 'list')
   const [technicianMessage, setTechnicianMessage] = useState(null)
   const [technicianBookings, setTechnicianBookings] = useState(isAdmin ? [] : initialRepairRequests)
   const [technicianBookingsLoading, setTechnicianBookingsLoading] = useState(!isAdmin && initialRepairRequests.length === 0 && Boolean(session?.technician?.technicianId))
@@ -2157,10 +2354,7 @@ function AdminModule({
     return (
       <>
         <PageHeader title="Reports" copy="Reports module design for the admin user." />
-        <section className="grid-2">
-          <div className="card table-card"><h2>Repair Completion Reports</h2><table><thead><tr><th>Ref</th><th>Technician</th><th>Diagnosis</th><th>Rating</th></tr></thead><tbody><tr><td>BK-20260609020000</td><td>Tech Adrian</td><td>LCD screen damaged</td><td>5.0</td></tr></tbody></table></div>
-          <div className="card"><h2>Report Analytics</h2><div className="chart">Repair Report Chart</div></div>
-        </section>
+        <div className="card table-card"><h2>Repair Completion Reports</h2><table><thead><tr><th>Ref</th><th>Technician</th><th>Diagnosis</th><th>Rating</th></tr></thead><tbody><tr><td>BK-20260609020000</td><td>Tech Adrian</td><td>LCD screen damaged</td><td>5.0</td></tr></tbody></table></div>
       </>
     )
   }
@@ -2196,6 +2390,16 @@ function AdminTechniciansPage({
   onUpdateTechnician,
 }) {
   const isFormMode = technicianMode === 'add' || technicianMode === 'edit'
+  const [technicianSearch, setTechnicianSearch] = useState('')
+  const filteredTechnicians = technicians.filter((technician) => {
+    const query = technicianSearch.trim().toLowerCase()
+
+    if (!query) return true
+
+    return [
+      getTechnicianName(technician),
+    ].some((value) => String(value || '').toLowerCase().includes(query))
+  })
   const showValidationError = (text) => {
     onShowActionModal({ type: 'error', title: 'Validation Error', text })
   }
@@ -2213,6 +2417,26 @@ function AdminTechniciansPage({
     }
 
     setTechnicianForm((current) => ({ ...current, [name]: nextValue }))
+  }
+
+  function updateProfilePhoto(event) {
+    const file = event.target.files?.[0]
+
+    if (!file) {
+      setTechnicianForm((current) => ({ ...current, profilePhoto: '' }))
+      return
+    }
+
+    if (!file.type.startsWith('image/')) {
+      showValidationError('Technician photo must be an image file.')
+      return
+    }
+
+    const reader = new FileReader()
+    reader.onload = () => {
+      setTechnicianForm((current) => ({ ...current, profilePhoto: String(reader.result || '') }))
+    }
+    reader.readAsDataURL(file)
   }
 
   function toggleAvailabilityDay(day) {
@@ -2270,7 +2494,7 @@ function AdminTechniciansPage({
       ['Available days', technicianForm.availableDays],
     ]
     if (technicianMode === 'add') {
-      requiredFields.unshift(['Email', technicianForm.email], ['Password', technicianForm.password])
+      requiredFields.unshift(['Email', technicianForm.email])
     }
 
     const missingField = requiredFields.find(([, value]) => !String(value || '').trim())
@@ -2323,34 +2547,44 @@ function AdminTechniciansPage({
     <>
       <section className="page-header booking-detail-header">
         <div>
-          <h1>Technicians</h1>
-          <p>Manage technician profiles and availability schedules for assignment.</p>
+          <h1>{isFormMode ? (technicianMode === 'edit' ? 'Edit Technician' : 'Add Technician') : 'Technicians'}</h1>
+          <p>{isFormMode ? 'Complete technician profile and availability details.' : 'Search technician records or add a new technician.'}</p>
         </div>
-        <button
-          className="btn table-action"
-          type="button"
-          onClick={() => {
-            setTechnicianForm(initialTechnicianForm)
-            setSelectedTechnician(null)
-            setTechnicianMode('add')
-          }}
-        >
-          Add Technician
-        </button>
+        {isFormMode ? (
+          <button className="btn btn-light table-action" type="button" onClick={() => setTechnicianMode('list')}>
+            Back to Technicians
+          </button>
+        ) : (
+          <button
+            className="btn table-action"
+            type="button"
+            onClick={() => {
+              setTechnicianForm(initialTechnicianForm)
+              setSelectedTechnician(null)
+              setTechnicianMode('add')
+            }}
+          >
+            Add Technician
+          </button>
+        )}
       </section>
 
       {isFormMode && (
         <form className="card technician-form mb" onSubmit={submitForm}>
           <h2>{technicianMode === 'edit' ? 'Edit Technician' : 'Add Technician'}</h2>
           {technicianMode === 'add' && (
-            <div className="form-row">
-              <Field label="Email" name="email" type="email" value={technicianForm.email} onChange={updateForm} placeholder="technician@example.com" required />
-              <Field label="Password" name="password" type="password" value={technicianForm.password} onChange={updateForm} placeholder="Temporary password" required />
-            </div>
+            <Field label="Email" name="email" type="email" value={technicianForm.email} onChange={updateForm} placeholder="technician@example.com" required />
           )}
           <div className="form-row">
             <Field label="First Name" name="firstName" value={technicianForm.firstName} onChange={updateForm} maxLength="50" required />
             <Field label="Last Name" name="lastName" value={technicianForm.lastName} onChange={updateForm} maxLength="50" required />
+          </div>
+          <div className="technician-photo-upload">
+            <label htmlFor="profilePhoto">Technician Picture</label>
+            <input id="profilePhoto" name="profilePhoto" type="file" accept="image/*" onChange={updateProfilePhoto} />
+            {technicianForm.profilePhoto && (
+              <img className="technician-photo-preview" src={technicianForm.profilePhoto} alt="Technician preview" />
+            )}
           </div>
           <div className="form-row">
             <Field
@@ -2420,7 +2654,7 @@ function AdminTechniciansPage({
           </section>
 
           <div className="actions">
-            <button className="btn" type="submit">{technicianMode === 'edit' ? 'Update Technician' : 'Save Technician'}</button>
+            <button className="btn" type="submit">Save</button>
             <button className="btn btn-light" type="button" onClick={() => setTechnicianMode('list')}>Cancel</button>
           </div>
         </form>
@@ -2435,19 +2669,38 @@ function AdminTechniciansPage({
             </div>
             <button className="btn btn-light table-action" type="button" onClick={() => setTechnicianMode('list')}>Back to Technicians</button>
           </div>
+          <TechnicianPhoto technician={selectedTechnician} />
           <DetailRow label="Name" value={getTechnicianName(selectedTechnician)} />
           <DetailRow label="Contact" value={selectedTechnician.contactNumber} />
           <DetailRow label="Area" value={selectedTechnician.area} />
           <DetailRow label="Specialization" value={selectedTechnician.specialization} />
           <DetailRow label="Schedule" value={formatTechnicianSchedule(selectedTechnician)} />
         </section>
-      ) : (
+      ) : !isFormMode && (
         <div className="card table-card">
-          <h2>Technician List</h2>
+          <div className="table-card-header technician-list-header">
+            <div>
+              <h2>Technician List</h2>
+              <p>{filteredTechnicians.length} technician{filteredTechnicians.length === 1 ? '' : 's'} found.</p>
+            </div>
+            <div className="technician-search">
+              <label htmlFor="technicianSearch">Search Technician</label>
+              <input
+                id="technicianSearch"
+                name="technicianSearch"
+                type="search"
+                value={technicianSearch}
+                onChange={(event) => setTechnicianSearch(event.target.value)}
+                placeholder="Search technician name"
+              />
+            </div>
+          </div>
           <table>
-            <thead><tr><th>Name</th><th>Area</th><th>Specialization</th><th>Available Schedule</th><th>Action</th></tr></thead>
+            <thead><tr><th>Name</th><th>Area</th><th>Available Schedule</th><th>Action</th></tr></thead>
             <tbody>
-              {technicians.map((technician) => (
+              {filteredTechnicians.length === 0 ? (
+                <tr><td colSpan="4">No technicians found.</td></tr>
+              ) : filteredTechnicians.map((technician) => (
                 <tr key={technician.technicianId}>
                   <td>
                     <button
@@ -2459,7 +2712,6 @@ function AdminTechniciansPage({
                     </button>
                   </td>
                   <td>{technician.area}</td>
-                  <td>{technician.specialization}</td>
                   <td>{formatTechnicianSchedule(technician)}</td>
                   <td className="table-actions">
                     <button
@@ -2488,6 +2740,16 @@ function AdminTechniciansPage({
         </div>
       )}
     </>
+  )
+}
+
+function TechnicianPhoto({ technician }) {
+  if (!technician?.profilePhoto) return null
+
+  return (
+    <div className="technician-view-photo">
+      <img src={technician.profilePhoto} alt={`${getTechnicianName(technician)} profile`} />
+    </div>
   )
 }
 
@@ -3395,7 +3657,7 @@ function InteractiveMapboxMap({ location, onPinLocation }) {
 }
 
 function MyBookingsPage({ bookings, onDeleteBooking, onEditBooking, onViewBooking }) {
-  const sortedBookings = [...bookings].sort(compareBookingsByPreferredSchedule)
+  const sortedBookings = [...bookings].sort(compareBookingsByUpdatedDate)
 
   return (
     <>
@@ -3461,11 +3723,17 @@ function MyBookingsPage({ bookings, onDeleteBooking, onEditBooking, onViewBookin
   )
 }
 
-function compareBookingsByPreferredSchedule(first, second) {
-  const firstTime = getPreferredScheduleTime(first)
-  const secondTime = getPreferredScheduleTime(second)
+function compareBookingsByUpdatedDate(first, second) {
+  const firstTime = getBookingUpdatedTime(first)
+  const secondTime = getBookingUpdatedTime(second)
 
   return secondTime - firstTime
+}
+
+function getBookingUpdatedTime(booking) {
+  const timestamp = Date.parse(booking?.updatedAt || booking?.createdAt || '')
+
+  return Number.isFinite(timestamp) ? timestamp : 0
 }
 
 function getPreferredScheduleTime(booking) {
@@ -3480,9 +3748,23 @@ function getPreferredScheduleTime(booking) {
 }
 
 function formatPreferredSchedule(booking) {
-  const date = booking?.preferredDate || 'Not set'
+  const date = formatDisplayDate(booking?.preferredDate)
   const time = booking?.preferredTime ? String(booking.preferredTime).slice(0, 5) : 'Not set'
   return `${date} ${time}`
+}
+
+function formatDisplayDate(value) {
+  if (!value) return 'Not set'
+
+  const [year, month, day] = String(value).split('-').map(Number)
+  if (!year || !month || !day) return String(value)
+
+  const date = new Date(year, month - 1, day)
+  return date.toLocaleDateString('en-US', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
 }
 
 function isPendingBooking(booking) {
@@ -3698,40 +3980,101 @@ function PaymentPage() {
   )
 }
 
-function FeedbackPage() {
+function FeedbackPage({ bookings, feedbackForm, feedbackLoadError, feedbacks, loading, onChange, onRatingChange, onSubmit }) {
+  const completedBookings = bookings.filter((booking) => String(booking.bookingStatus).toUpperCase() === 'COMPLETED')
+  const feedbackBookingIds = new Set(feedbacks.map((feedback) => feedback.bookingId))
+  const availableBookings = completedBookings.filter((booking) => !feedbackBookingIds.has(booking.bookingId))
+  const selectedBooking = completedBookings.find((booking) => booking.bookingId === feedbackForm.bookingId)
+
   return (
     <>
       <section className="page-header">
         <h1>Feedback</h1>
-        <p>Feedback module design for the customer user.</p>
+        <p>Rate completed home repair bookings and review submitted feedback.</p>
       </section>
 
       <section className="grid-2">
-        <div className="card">
+        <form className="card" onSubmit={onSubmit}>
           <h2>Rating and Feedback</h2>
-          <p>Rate the completed repair service.</p>
-          <div className="stars">★★★★★</div>
-          <textarea placeholder="Write your feedback..." />
-          <div className="actions"><button className="btn" type="button">Submit Feedback</button></div>
-        </div>
+          <p>Select a completed booking before submitting feedback.</p>
+          <div className="form-group">
+            <label htmlFor="feedbackBookingId">Completed Booking</label>
+            <select id="feedbackBookingId" name="bookingId" value={feedbackForm.bookingId} onChange={onChange} required>
+              <option value="">Select completed booking</option>
+              {availableBookings.map((booking) => (
+                <option key={booking.bookingId} value={booking.bookingId}>
+                  {booking.bookingReference || booking.bookingId} - {formatServiceName(booking.repairCategory)}
+                </option>
+              ))}
+            </select>
+          </div>
+          {selectedBooking && (
+            <div className="feedback-booking-summary">
+              <p><b>Technician:</b> {getCustomerBookingTechnicianName(selectedBooking)}</p>
+              <p><b>Completed Service:</b> {formatServiceName(selectedBooking.repairCategory)}</p>
+            </div>
+          )}
+          <div className="form-group">
+            <span className="field-label">Rating</span>
+            <div className="rating-stars" role="radiogroup" aria-label="Feedback rating">
+              {[1, 2, 3, 4, 5].map((rating) => (
+                <button
+                  aria-checked={Number(feedbackForm.rating) === rating}
+                  aria-label={`${rating} star${rating === 1 ? '' : 's'}`}
+                  className={rating <= Number(feedbackForm.rating) ? 'active' : ''}
+                  key={rating}
+                  onClick={() => onRatingChange(rating)}
+                  role="radio"
+                  type="button"
+                >
+                  ★
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="form-group">
+            <label htmlFor="feedbackComment">Feedback Comment</label>
+            <textarea
+              id="feedbackComment"
+              maxLength="500"
+              name="comment"
+              onChange={onChange}
+              placeholder="Write your feedback..."
+              required
+              value={feedbackForm.comment}
+            />
+          </div>
+          <div className="actions"><button className="btn" type="submit" disabled={loading || availableBookings.length === 0}>{loading ? 'Submitting...' : 'Submit Feedback'}</button></div>
+          {completedBookings.length === 0 && <p>No completed bookings are ready for feedback.</p>}
+          {completedBookings.length > 0 && availableBookings.length === 0 && <p>Feedback has already been submitted for all completed bookings.</p>}
+        </form>
         <div className="card">
           <h2>Feedback History</h2>
-          <p><b>Service:</b> Battery Replacement</p>
-          <p><b>Technician:</b> Tech Adrian</p>
-          <p><b>Rating:</b> ★★★★★</p>
-          <p>Fast and professional service.</p>
+          {feedbackLoadError ? (
+            <p className="inline-error">{feedbackLoadError}</p>
+          ) : feedbacks.length === 0 ? (
+            <p>No feedback submitted yet.</p>
+          ) : feedbacks.map((feedback) => (
+            <div className="feedback-history-item" key={feedback.feedbackId || feedback.bookingId}>
+              <p><b>Reference:</b> {feedback.bookingReference || feedback.bookingId}</p>
+              <p><b>Service:</b> {formatServiceName(feedback.repairCategory)}</p>
+              <p><b>Technician:</b> {feedback.technicianName || 'Technician unavailable'}</p>
+              <p><b>Rating:</b> {'★'.repeat(Number(feedback.rating || 0))}</p>
+              <p>{feedback.comment}</p>
+            </div>
+          ))}
         </div>
       </section>
     </>
   )
 }
 
-function ProfilePage({ customer, email, customerName }) {
+function ProfilePage({ customerName, email, loading, onChange, onSubmit, profileForm }) {
   return (
     <>
       <section className="page-header">
         <h1>Profile</h1>
-        <p>Profile module design for the customer user.</p>
+        <p>Update your customer contact details and home service address.</p>
       </section>
 
       <section className="grid-2">
@@ -3742,14 +4085,17 @@ function ProfilePage({ customer, email, customerName }) {
             <p>{customerName}</p>
           </div>
         </div>
-        <div className="card">
+        <form className="card" onSubmit={onSubmit}>
           <h2>Account Information</h2>
-          <Field label="Full Name" name="profileName" value={customerName} readOnly />
+          <div className="form-row">
+            <Field label="First Name" name="firstName" value={profileForm.firstName} onChange={onChange} maxLength="50" required />
+            <Field label="Last Name" name="lastName" value={profileForm.lastName} onChange={onChange} maxLength="50" required />
+          </div>
           <Field label="Email" name="profileEmail" value={email || ''} readOnly />
-          <Field label="Contact Number" name="profileContact" value={customer?.contactNumber || ''} readOnly />
-          <Field label="Address" name="profileAddress" value={customer?.address || ''} readOnly />
-          <div className="actions"><button className="btn" type="button">Save Profile</button></div>
-        </div>
+          <Field label="Contact Number" name="contactNumber" value={profileForm.contactNumber} onChange={onChange} inputMode="numeric" maxLength="11" minLength="11" pattern="[0-9]{11}" required />
+          <Field label="Address" name="address" value={profileForm.address} onChange={onChange} required />
+          <div className="actions"><button className="btn" type="submit" disabled={loading}>{loading ? 'Saving...' : 'Save Profile'}</button></div>
+        </form>
       </section>
     </>
   )
@@ -3873,6 +4219,9 @@ function CheckIcon() {
 
 function ActionModal({ modal, onClose }) {
   const isSuccess = modal.type === 'success'
+  const iconType = modal.type === 'session-expired'
+    ? 'session-expired'
+    : isSuccess ? 'success' : 'error'
 
   return (
     <div className="modal-backdrop" role="presentation">
@@ -3885,13 +4234,53 @@ function ActionModal({ modal, onClose }) {
         <button className="modal-close" type="button" aria-label="Close modal" onClick={onClose}>
           &times;
         </button>
-        <div className="modal-icon" aria-hidden="true" data-icon={isSuccess ? 'success' : 'error'} />
+        <div className="modal-icon" aria-hidden="true" data-icon={iconType} />
         <h2 id="action-modal-title">{modal.title}</h2>
         <p>{modal.text}</p>
         <button className="btn" type="button" onClick={onClose}>
           Okay
         </button>
       </section>
+    </div>
+  )
+}
+
+function ForcePasswordChangeModal({ error, form, loading, onChange, onSubmit }) {
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <form
+        aria-labelledby="force-password-title"
+        aria-modal="true"
+        className="action-modal force-password-modal"
+        role="dialog"
+        onSubmit={onSubmit}
+      >
+        <div className="modal-icon" aria-hidden="true" data-icon="session-expired" />
+        <h2 id="force-password-title">Change Temporary Password</h2>
+        <p>Create a new password before continuing to your technician dashboard.</p>
+        {error && <div className="force-password-error">{error}</div>}
+        <Field
+          label="New Password"
+          name="newPassword"
+          type="password"
+          value={form.newPassword}
+          onChange={onChange}
+          placeholder="Enter new password"
+          required
+        />
+        <Field
+          label="Confirm Password"
+          name="confirmPassword"
+          type="password"
+          value={form.confirmPassword}
+          onChange={onChange}
+          placeholder="Confirm new password"
+          required
+        />
+        <button className="btn" type="submit" disabled={loading}>
+          {loading ? 'Saving...' : 'Save Password'}
+        </button>
+      </form>
     </div>
   )
 }

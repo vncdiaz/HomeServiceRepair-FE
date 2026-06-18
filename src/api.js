@@ -92,6 +92,13 @@ export function resetCustomerPassword(data) {
   })
 }
 
+export function changeTechnicianPassword(data) {
+  return request('/auth/technician/change-password', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
 export function getCustomerBookings(customerId, token) {
   return request(`/bookings/customer/${customerId}`, {
     headers: authHeaders(token),
@@ -162,11 +169,17 @@ export function getTechnicians(token) {
   })
 }
 
+function technicianPayload(data) {
+  const payload = { ...(data || {}) }
+  delete payload.password
+  return payload
+}
+
 export function createTechnician(data, token) {
   return request('/technicians', {
     method: 'POST',
     headers: authHeaders(token),
-    body: JSON.stringify(data),
+    body: JSON.stringify(technicianPayload(data)),
   })
 }
 
@@ -174,7 +187,7 @@ export function updateTechnician(technicianId, data, token) {
   return request(`/technicians/${technicianId}`, {
     method: 'PUT',
     headers: authHeaders(token),
-    body: JSON.stringify(data),
+    body: JSON.stringify(technicianPayload(data)),
   })
 }
 
@@ -182,6 +195,28 @@ export function deleteTechnician(technicianId, token) {
   return request(`/technicians/${technicianId}`, {
     method: 'DELETE',
     headers: authHeaders(token),
+  })
+}
+
+export function updateCustomerProfile(customerId, data, token) {
+  return request(`/customers/${customerId}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(data),
+  })
+}
+
+export function getCustomerFeedbacks(customerId, token) {
+  return request(`/feedbacks/customer/${customerId}`, {
+    headers: authHeaders(token),
+  })
+}
+
+export function createFeedback(data, token) {
+  return request('/feedbacks', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(data),
   })
 }
 
