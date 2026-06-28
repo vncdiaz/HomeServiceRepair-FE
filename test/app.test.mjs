@@ -204,7 +204,10 @@ test('renders the input OTP reset password page', () => {
   assert.match(html, /Input your reset OTP\./)
   assert.match(html, /Reset Password/)
   assert.match(html, /OTP Code/)
+  assert.match(html, /id="otpCode"[^>]+inputMode="numeric"[^>]+maxLength="6"[^>]+minLength="6"[^>]+pattern="\[0-9\]\{6\}"/)
+  assert.doesNotMatch(html, /id="email"[^>]+type="email"/)
   assert.match(html, /Confirm New Password/)
+  assert.match(html, /uppercase, lowercase, number, and special character/)
 })
 
 test('renders the registration OTP verification page', () => {

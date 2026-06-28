@@ -110,7 +110,7 @@ export function ActionModal({ modal, onClose }) {
   )
 }
 
-export function ForcePasswordChangeModal({ error, form, loading, onChange, onSubmit }) {
+export function ForcePasswordChangeModal({ copy = 'Create a new password before continuing to your technician dashboard.', error, form, loading, onChange, onSubmit }) {
   return (
     <div className="modal-backdrop" role="presentation">
       <form
@@ -122,10 +122,12 @@ export function ForcePasswordChangeModal({ error, form, loading, onChange, onSub
       >
         <div className="modal-icon" aria-hidden="true" data-icon="session-expired" />
         <h2 id="force-password-title">Change Temporary Password</h2>
-        <p>Create a new password before continuing to your technician dashboard.</p>
+        <p>{copy}</p>
         {error && <div className="force-password-error">{error}</div>}
         <Field
+          autoComplete="new-password"
           label="New Password"
+          minLength="8"
           name="newPassword"
           type="password"
           value={form.newPassword}
@@ -133,8 +135,11 @@ export function ForcePasswordChangeModal({ error, form, loading, onChange, onSub
           placeholder="Enter New Password"
           required
         />
+        <p className="password-rules">Use at least 8 characters with uppercase, lowercase, number, and special character.</p>
         <Field
+          autoComplete="new-password"
           label="Confirm Password"
+          minLength="8"
           name="confirmPassword"
           type="password"
           value={form.confirmPassword}

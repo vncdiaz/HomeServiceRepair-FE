@@ -58,6 +58,13 @@ export function changeTechnicianPassword(data) {
   })
 }
 
+export function changeTemporaryPassword(data) {
+  return request('/auth/change-temporary-password', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
 export function getCustomerBookings(customerId, token) {
   return request(`/bookings/customer/${customerId}`, {
     headers: authHeaders(token),

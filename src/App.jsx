@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  changeTechnicianPassword,
+  changeTemporaryPassword,
   createBooking,
   createFeedback,
   deleteBooking,
@@ -24,7 +24,7 @@ import './App.css'
 import { LandingPage, StaffLandingPage } from './modules/public/PublicScreens'
 import { CustomerAuthPage } from './modules/auth/CustomerAuthPage'
 import { StaffAuthPage } from './modules/auth/StaffAuthPage'
-import { ActionModal } from './modules/shared/SharedUi'
+import { ActionModal, ForcePasswordChangeModal } from './modules/shared/SharedUi'
 import { CustomerShell } from './modules/customer/CustomerShell'
 import { RoleDashboard } from './modules/staff/StaffScreens'
 import {
@@ -57,6 +57,23 @@ import {
   isSessionExpired,
   sessionExpiredModal,
 } from './stores/sessionStore'
+
+const OTP_CODE_PATTERN = /^\d{6}$/
+const PASSWORD_REQUIREMENT_MESSAGE = 'Password must be at least 8 characters and include uppercase, lowercase, number, and special character.'
+
+function normalizeOtpCode(value) {
+  return value.replace(/\D/g, '').slice(0, 6)
+}
+
+function getPasswordRequirementError(password) {
+  if (password.length < 8) return PASSWORD_REQUIREMENT_MESSAGE
+  if (!/[A-Z]/.test(password)) return PASSWORD_REQUIREMENT_MESSAGE
+  if (!/[a-z]/.test(password)) return PASSWORD_REQUIREMENT_MESSAGE
+  if (!/\d/.test(password)) return PASSWORD_REQUIREMENT_MESSAGE
+  if (!/[^A-Za-z0-9\s]/.test(password)) return PASSWORD_REQUIREMENT_MESSAGE
+
+  return ''
+}
 
 function App({ initialView, initialModule, initialPath, initialBookings = [], initialTechnicians = [], initialTechnicianMode, initialConfirmationModal = null, initialActionModal = null, initialFeedbackLoadError = '' } = {}) {
   const [storedSessionState] = useState(getStoredSessionState)
@@ -170,9 +187,13 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
   function updateForm(setter) {
     return (event) => {
       const { name, value } = event.target
-      const nextValue = name === 'contactNumber'
-        ? value.replace(/\D/g, '').slice(0, 11)
-        : value
+      let nextValue = value
+
+      if (name === 'contactNumber') {
+        nextValue = value.replace(/\D/g, '').slice(0, 11)
+      } else if (name === 'otpCode') {
+        nextValue = normalizeOtpCode(value)
+      }
 
       setter((current) => ({ ...current, [name]: nextValue }))
     }
@@ -263,14 +284,15 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       return
     }
 
-    if (forcePasswordForm.newPassword.trim().length < 8) {
-      setForcePasswordError('Password must be at least 8 characters.')
+    const passwordError = getPasswordRequirementError(forcePasswordForm.newPassword)
+    if (passwordError) {
+      setForcePasswordError(passwordError)
       return
     }
 
     setLoading(true)
     try {
-      await changeTechnicianPassword({
+      await changeTemporaryPassword({
         email: session.email,
         newPassword: forcePasswordForm.newPassword,
       })
@@ -289,11 +311,6 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     setMessage(null)
     setActionModal(null)
 
-    if (registerForm.password !== registerForm.confirmPassword) {
-      showAuthModal('error', 'Registration Error', 'Passwords do not match.')
-      return
-    }
-
     if (!/^\d{11}$/.test(registerForm.contactNumber.trim())) {
       showAuthModal('error', 'Registration Error', 'Contact number must be exactly 11 digits.')
       return
@@ -304,7 +321,6 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     try {
       const response = await registerCustomer({
         email: registerForm.email,
-        password: registerForm.password,
         firstName: registerForm.firstName,
         lastName: registerForm.lastName,
         contactNumber: registerForm.contactNumber,
@@ -325,6 +341,12 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     event.preventDefault()
     setMessage(null)
     setActionModal(null)
+
+    if (!OTP_CODE_PATTERN.test(otpCode)) {
+      showAuthModal('error', 'Verification Error', 'OTP code must be exactly 6 digits.')
+      return
+    }
+
     setLoading(true)
 
     try {
@@ -334,6 +356,8 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       })
       setSession(response.data)
       setProfileForm(customerToProfileForm(response.data.customer))
+      setForcePasswordForm(initialForcePasswordForm)
+      setForcePasswordError('')
       setPendingVerification(null)
       setOtpCode('')
       setView('dashboard')
@@ -353,7 +377,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
     try {
       const response = await forgotCustomerPassword(forgotForm)
-      setResetForm((current) => ({ ...current, email: forgotForm.email }))
+      setResetForm({ ...initialResetForm, email: forgotForm.email })
       setView('reset-otp')
       showAuthModal('success', 'OTP Sent', response.message)
     } catch (error) {
@@ -368,8 +392,24 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     setMessage(null)
     setActionModal(null)
 
+    if (!resetForm.email) {
+      showAuthModal('error', 'Reset Password Error', 'Please request a reset OTP before resetting your password.')
+      return
+    }
+
+    if (!OTP_CODE_PATTERN.test(resetForm.otpCode)) {
+      showAuthModal('error', 'Reset Password Error', 'OTP code must be exactly 6 digits.')
+      return
+    }
+
     if (resetForm.newPassword !== resetForm.confirmPassword) {
       showAuthModal('error', 'Reset Password Error', 'Passwords do not match.')
+      return
+    }
+
+    const passwordError = getPasswordRequirementError(resetForm.newPassword)
+    if (passwordError) {
+      showAuthModal('error', 'Reset Password Error', passwordError)
       return
     }
 
@@ -650,7 +690,8 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
   if (session && view === 'dashboard') {
     return (
-      <CustomerShell
+      <>
+        <CustomerShell
         actionModal={actionModal}
         activeModule={activeModule}
         bookingForm={bookingForm}
@@ -687,6 +728,17 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
         onUpdateBooking={handleUpdateBooking}
         onViewBooking={handleViewBooking}
       />
+        {session?.forcePasswordChange && (
+          <ForcePasswordChangeModal
+            copy="Create a new password before continuing to your customer dashboard."
+            error={forcePasswordError}
+            form={forcePasswordForm}
+            loading={loading}
+            onChange={updateForm(setForcePasswordForm)}
+            onSubmit={handleForceTechnicianPasswordChange}
+          />
+        )}
+      </>
     )
   }
 
@@ -763,13 +815,16 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       pendingVerification={pendingVerification}
       registerForm={registerForm}
       resetForm={resetForm}
+      showForcePasswordChange={false}
       view={view}
       onCloseActionModal={() => setActionModal(null)}
+      onForcePasswordChange={updateForm(setForcePasswordForm)}
+      onForcePasswordSubmit={handleForceTechnicianPasswordChange}
       onForgotChange={updateForm(setForgotForm)}
       onForgotPassword={handleForgotPassword}
       onLogin={handleLogin}
       onLoginChange={updateForm(setLoginForm)}
-      onOtpCodeChange={setOtpCode}
+      onOtpCodeChange={(value) => setOtpCode(normalizeOtpCode(value))}
       onRegister={handleRegister}
       onRegisterChange={updateForm(setRegisterForm)}
       onResetChange={updateForm(setResetForm)}

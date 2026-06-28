@@ -143,6 +143,43 @@ textarea {
   margin-top: 18px;
 }
 
+.reset-password-page .right-panel {
+  padding-block: 36px;
+}
+
+.reset-card {
+  width: min(450px, 100%);
+  padding: 30px 36px;
+}
+
+.reset-card .role-badge {
+  margin-bottom: 12px;
+}
+
+.reset-card h2 {
+  margin-bottom: 6px;
+}
+
+.reset-card p {
+  margin-bottom: 14px;
+}
+
+.reset-card label {
+  margin-top: 10px;
+}
+
+.reset-card input {
+  margin-top: 6px;
+}
+
+.reset-card button[type="submit"] {
+  margin-top: 20px;
+}
+
+.reset-card .secondary-link {
+  margin-top: 16px;
+}
+
 .verify-card p {
   margin-bottom: 18px;
 }
@@ -203,28 +240,12 @@ textarea {
 
 .options {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   gap: 14px;
   margin: 18px 0;
   font-size: 14px;
   color: var(--muted);
-}
-
-.options label {
-  margin: 0;
-  font-weight: 600;
-}
-
-.checkbox-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.checkbox-label input {
-  width: auto;
-  margin: 0;
 }
 
 button,
@@ -257,6 +278,21 @@ textarea[readonly] {
   background: #f1f5f9;
   border-color: #cbd5e1;
   cursor: not-allowed;
+}
+
+.form-card .password-rules,
+.action-modal .password-rules {
+  max-width: none;
+  margin: 8px 0 2px;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.reset-card .password-rules {
+  margin: 6px 0 0;
 }
 
 .secondary-link {
@@ -5737,6 +5773,14 @@ td.table-actions {
   .form-card,
   .dashboard-header {
     border-radius: 20px;
+    padding: 24px;
+  }
+
+  .reset-password-page .right-panel {
+    padding-block: 24px;
+  }
+
+  .reset-card {
     padding: 24px;
   }
 

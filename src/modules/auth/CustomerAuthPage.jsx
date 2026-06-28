@@ -1,18 +1,23 @@
 import React from 'react'
-import { ActionModal, ContactNumberField, Field } from '../shared/SharedUi'
+import { ActionModal, ContactNumberField, Field, ForcePasswordChangeModal } from '../shared/SharedUi'
 import { AuthIntro } from './AuthIntro'
 
 export function CustomerAuthPage({
   actionModal,
   forgotForm,
+  forcePasswordError,
+  forcePasswordForm,
   loading,
   loginForm,
   otpCode,
   pendingVerification,
   registerForm,
   resetForm,
+  showForcePasswordChange,
   view,
   onCloseActionModal,
+  onForcePasswordChange,
+  onForcePasswordSubmit,
   onForgotChange,
   onForgotPassword,
   onLogin,
@@ -25,8 +30,12 @@ export function CustomerAuthPage({
   onSetView,
   onVerifyOtp,
 }) {
+  const pageClassName = view === 'reset-otp'
+    ? 'login-page customer-login-page reset-password-page'
+    : 'login-page customer-login-page'
+
   return (
-    <main className="login-page customer-login-page">
+    <main className={pageClassName}>
       <AuthIntro view={view} />
 
       <section className="right-panel">
@@ -55,10 +64,6 @@ export function CustomerAuthPage({
             />
 
             <div className="options">
-              <label className="checkbox-label">
-                <input type="checkbox" />
-                Remember me
-              </label>
               <button className="link-button" type="button" onClick={() => onSetView('forgot')}>
                 Forgot password?
               </button>
@@ -106,15 +111,47 @@ export function CustomerAuthPage({
         )}
 
         {view === 'reset-otp' && (
-          <form className="form-card" onSubmit={onResetPassword}>
+          <form className="form-card reset-card" onSubmit={onResetPassword}>
             <span className="role-badge">Input OTP</span>
             <h2>Reset Password</h2>
-            <p>Input the OTP sent to your email and create a new password.</p>
+            <p>Input the 6-digit OTP sent to your email and create a new password.</p>
 
-            <Field label="Email Address" name="email" type="email" value={resetForm.email} onChange={onResetChange} placeholder="Enter Email Address" required />
-            <Field label="OTP Code" name="otpCode" value={resetForm.otpCode} onChange={onResetChange} placeholder="Enter OTP Code" required />
-            <Field label="New Password" name="newPassword" type="password" value={resetForm.newPassword} onChange={onResetChange} placeholder="Enter New Password" required />
-            <Field label="Confirm New Password" name="confirmPassword" type="password" value={resetForm.confirmPassword} onChange={onResetChange} placeholder="Enter Confirm New Password" required />
+            <Field
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              label="OTP Code"
+              maxLength="6"
+              minLength="6"
+              name="otpCode"
+              pattern="[0-9]{6}"
+              value={resetForm.otpCode}
+              onChange={onResetChange}
+              placeholder="Enter 6-digit OTP Code"
+              required
+            />
+            <Field
+              autoComplete="new-password"
+              label="New Password"
+              minLength="8"
+              name="newPassword"
+              type="password"
+              value={resetForm.newPassword}
+              onChange={onResetChange}
+              placeholder="Enter New Password"
+              required
+            />
+            <p className="password-rules">Use at least 8 characters with uppercase, lowercase, number, and special character.</p>
+            <Field
+              autoComplete="new-password"
+              label="Confirm New Password"
+              minLength="8"
+              name="confirmPassword"
+              type="password"
+              value={resetForm.confirmPassword}
+              onChange={onResetChange}
+              placeholder="Enter Confirm New Password"
+              required
+            />
 
             <button type="submit" disabled={loading}>
               {loading ? 'Resetting...' : 'Reset Password'}
@@ -142,8 +179,6 @@ export function CustomerAuthPage({
             <Field label="Email Address" name="email" type="email" value={registerForm.email} onChange={onRegisterChange} placeholder="Enter Email Address" required />
             <ContactNumberField label="Contact Number" name="contactNumber" value={registerForm.contactNumber} onChange={onRegisterChange} required />
             <Field label="Complete Address" name="address" value={registerForm.address} onChange={onRegisterChange} placeholder="Enter Address" />
-            <Field label="Password" name="password" type="password" value={registerForm.password} onChange={onRegisterChange} placeholder="Enter Password" required />
-            <Field label="Confirm Password" name="confirmPassword" type="password" value={registerForm.confirmPassword} onChange={onRegisterChange} placeholder="Enter Confirm Password" required />
 
             <button className="register-submit" type="submit" disabled={loading}>
               {loading ? 'Creating Account...' : 'Create Account'}
@@ -168,11 +203,16 @@ export function CustomerAuthPage({
             </p>
 
             <Field
+              autoComplete="one-time-code"
+              inputMode="numeric"
               label="OTP Code"
+              maxLength="6"
+              minLength="6"
               name="otpCode"
+              pattern="[0-9]{6}"
               value={otpCode}
               onChange={(event) => onOtpCodeChange(event.target.value)}
-              placeholder="Enter OTP Code"
+              placeholder="Enter 6-digit OTP Code"
               required
             />
 
@@ -193,6 +233,16 @@ export function CustomerAuthPage({
         <ActionModal
           modal={actionModal}
           onClose={onCloseActionModal}
+        />
+      )}
+      {showForcePasswordChange && (
+        <ForcePasswordChangeModal
+          copy="Create a new password before continuing to your customer dashboard."
+          error={forcePasswordError}
+          form={forcePasswordForm}
+          loading={loading}
+          onChange={onForcePasswordChange}
+          onSubmit={onForcePasswordSubmit}
         />
       )}
     </main>

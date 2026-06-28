@@ -748,10 +748,6 @@ export function MyBookingsPage({ bookings, onDeleteBooking, onEditBooking, onVie
   const pageStart = (currentBookingPage - 1) * bookingsPerPage
   const visibleBookings = sortedBookings.slice(pageStart, pageStart + bookingsPerPage)
 
-  useEffect(() => {
-    setBookingsPage((current) => Math.min(current, totalBookingPages))
-  }, [totalBookingPages])
-
   return (
     <>
       <section className="page-header">
@@ -831,7 +827,7 @@ export function MyBookingsPage({ bookings, onDeleteBooking, onEditBooking, onVie
               <button
                 type="button"
                 disabled={currentBookingPage === 1}
-                onClick={() => setBookingsPage((current) => Math.max(1, current - 1))}
+                onClick={() => setBookingsPage(Math.max(1, currentBookingPage - 1))}
               >
                 ‹
               </button>
@@ -848,7 +844,7 @@ export function MyBookingsPage({ bookings, onDeleteBooking, onEditBooking, onVie
               <button
                 type="button"
                 disabled={currentBookingPage === totalBookingPages}
-                onClick={() => setBookingsPage((current) => Math.min(totalBookingPages, current + 1))}
+                onClick={() => setBookingsPage(Math.min(totalBookingPages, currentBookingPage + 1))}
               >
                 ›
               </button>

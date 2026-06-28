@@ -14,8 +14,6 @@ export const initialRegisterForm = {
   email: '',
   contactNumber: '',
   address: '',
-  password: '',
-  confirmPassword: '',
 }
 
 export const initialForgotForm = {
@@ -33,4 +31,3 @@ export const initialForcePasswordForm = {
   newPassword: '',
   confirmPassword: '',
 }
-
