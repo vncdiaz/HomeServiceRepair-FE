@@ -1,47 +1,6 @@
-const API_BASE_URL = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8080'
+import { authHeaders, isUnauthorizedError, request } from './service/ClientConfig.js'
 
-export class UnauthorizedError extends Error {
-  constructor(message = 'Your session has expired. Please log in again.') {
-    super(message)
-    this.name = 'UnauthorizedError'
-  }
-}
-
-export function isUnauthorizedError(error) {
-  return error instanceof UnauthorizedError
-}
-
-async function request(path, options = {}) {
-  const hasBearerToken = Boolean(options.headers?.Authorization)
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
-  })
-
-  const contentType = response.headers.get('content-type')
-  const payload = contentType?.includes('application/json')
-    ? await response.json()
-    : null
-
-  if (response.status === 401 && hasBearerToken) {
-    throw new UnauthorizedError(payload?.message)
-  }
-
-  if (!response.ok || payload?.success === false) {
-    throw new Error(payload?.message || `Request failed with ${response.status}`)
-  }
-
-  return payload
-}
-
-function authHeaders(token) {
-  return {
-    Authorization: `Bearer ${token}`,
-  }
-}
+export { isUnauthorizedError }
 
 export function loginCustomer(data) {
   return request('/auth/login', {
@@ -133,8 +92,24 @@ export function updateBooking(bookingId, data, token) {
   })
 }
 
-export function deleteBooking(bookingId, token) {
-  return request(`/bookings/${bookingId}`, {
+export function updateAdminBooking(bookingId, data, token) {
+  const options = {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(data),
+  }
+
+  return request(`/bookings/admin/${bookingId}`, options)
+    .catch((error) => {
+      if (!/404/.test(error.message)) throw error
+
+      return request(`/bookings/admin-update/${bookingId}`, options)
+    })
+}
+
+export function deleteBooking(bookingId, token, version) {
+  const query = version === undefined || version === null ? '' : `?version=${encodeURIComponent(version)}`
+  return request(`/bookings/${bookingId}${query}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   })
@@ -155,11 +130,19 @@ export function assignTechnicianToBooking(bookingId, data, token) {
     })
 }
 
-export function updateBookingStatus(bookingId, bookingStatus, token) {
+export function updateBookingStatus(bookingId, bookingStatus, token, version) {
   return request(`/bookings/update-status/${bookingId}`, {
     method: 'POST',
     headers: authHeaders(token),
-    body: JSON.stringify({ bookingStatus }),
+    body: JSON.stringify({ bookingStatus, version }),
+  })
+}
+
+export function updateBookingPaymentStatus(bookingId, paymentStatus, token, version) {
+  return request(`/bookings/update-payment-status/${bookingId}`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ paymentStatus, version }),
   })
 }
 
@@ -191,8 +174,9 @@ export function updateTechnician(technicianId, data, token) {
   })
 }
 
-export function deleteTechnician(technicianId, token) {
-  return request(`/technicians/${technicianId}`, {
+export function deleteTechnician(technicianId, token, version) {
+  const query = version === undefined || version === null ? '' : `?version=${encodeURIComponent(version)}`
+  return request(`/technicians/${technicianId}${query}`, {
     method: 'DELETE',
     headers: authHeaders(token),
   })

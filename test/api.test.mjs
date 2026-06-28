@@ -22,7 +22,9 @@ import {
   resetCustomerPassword,
   searchLocationCoordinates,
   searchLocationSuggestions,
+  updateAdminBooking,
   updateBooking,
+  updateBookingPaymentStatus,
   updateBookingStatus,
   updateCustomerProfile,
   updateTechnician,
@@ -140,8 +142,10 @@ test('booking requests include bearer authorization', async () => {
   await updateBooking('booking-1', { customerId: 'customer-1' }, 'token-3')
   await deleteBooking('booking-2', 'token-4')
   await getAllBookings('token-5')
-  await assignTechnicianToBooking('booking-3', { technicianId: 'tech-1' }, 'token-6')
+  await assignTechnicianToBooking('booking-3', { technicianId: 'tech-1', repairFee: 1500 }, 'token-6')
   await updateBookingStatus('booking-4', 'APPROVED', 'token-7')
+  await updateAdminBooking('booking-5', { repairFee: 1800, paymentMethod: 'GCASH', paymentStatus: '2', repairCategory: 'SCREEN_REPAIR', bookingStatus: 'ON_THE_WAY' }, 'token-8')
+  await updateBookingPaymentStatus('booking-6', '1', 'token-9')
 
   assert.equal(calls[0][0], 'http://localhost:8080/bookings/customer/customer-1')
   assert.equal(calls[0][1].headers.Authorization, 'Bearer token-1')
@@ -159,11 +163,19 @@ test('booking requests include bearer authorization', async () => {
   assert.equal(calls[5][0], 'http://localhost:8080/bookings/assign/booking-3')
   assert.equal(calls[5][1].method, 'POST')
   assert.equal(calls[5][1].headers.Authorization, 'Bearer token-6')
-  assert.equal(calls[5][1].body, JSON.stringify({ technicianId: 'tech-1' }))
+  assert.equal(calls[5][1].body, JSON.stringify({ technicianId: 'tech-1', repairFee: 1500 }))
   assert.equal(calls[6][0], 'http://localhost:8080/bookings/update-status/booking-4')
   assert.equal(calls[6][1].method, 'POST')
   assert.equal(calls[6][1].headers.Authorization, 'Bearer token-7')
   assert.equal(calls[6][1].body, JSON.stringify({ bookingStatus: 'APPROVED' }))
+  assert.equal(calls[7][0], 'http://localhost:8080/bookings/admin/booking-5')
+  assert.equal(calls[7][1].method, 'PUT')
+  assert.equal(calls[7][1].headers.Authorization, 'Bearer token-8')
+  assert.equal(calls[7][1].body, JSON.stringify({ repairFee: 1800, paymentMethod: 'GCASH', paymentStatus: '2', repairCategory: 'SCREEN_REPAIR', bookingStatus: 'ON_THE_WAY' }))
+  assert.equal(calls[8][0], 'http://localhost:8080/bookings/update-payment-status/booking-6')
+  assert.equal(calls[8][1].method, 'POST')
+  assert.equal(calls[8][1].headers.Authorization, 'Bearer token-9')
+  assert.equal(calls[8][1].body, JSON.stringify({ paymentStatus: '1' }))
 })
 
 test('technician add, edit, and delete requests use admin endpoints without password payloads', async () => {
@@ -368,4 +380,26 @@ test('assignTechnicianToBooking retries the compatibility endpoint on not found'
   assert.equal(calls[0][0], 'http://localhost:8080/bookings/assign/booking-1')
   assert.equal(calls[1][0], 'http://localhost:8080/bookings/assign-technician/booking-1')
   assert.equal(calls[1][1].headers.Authorization, 'Bearer token-1')
+})
+
+test('updateAdminBooking retries the compatibility endpoint on not found', async () => {
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+
+    if (calls.length === 1) {
+      return mockJsonResponse({ success: false, message: 'Request failed with 404' }, false, 404)
+    }
+
+    return mockJsonResponse({ success: true, message: 'Updated', data: { bookingId: 'booking-1' } })
+  }
+
+  const payload = { repairFee: 1800, paymentMethod: 'GCASH', repairCategory: 'SCREEN_REPAIR', bookingStatus: 'ON_THE_WAY' }
+  const result = await updateAdminBooking('booking-1', payload, 'token-1')
+
+  assert.equal(result.message, 'Updated')
+  assert.equal(calls[0][0], 'http://localhost:8080/bookings/admin/booking-1')
+  assert.equal(calls[1][0], 'http://localhost:8080/bookings/admin-update/booking-1')
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer token-1')
+  assert.equal(calls[1][1].body, JSON.stringify(payload))
 })

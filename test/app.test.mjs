@@ -86,11 +86,15 @@ test('renders the customer landing page by default', () => {
   const html = renderApp()
 
   assert.match(html, /Phone Repair Home Service/)
-  assert.match(html, /class="landing-logo"[^>]+src="data:image\/svg\+xml/)
+  assert.match(html, /class="landing-logo"[^>]*aria-hidden="true"/)
+  assert.match(html, /viewBox="0 0 44 44"/)
+  assert.doesNotMatch(html, /FixItFast/)
+  assert.doesNotMatch(html, /Professional Phone Repair with Executive Precision/)
   assert.match(html, /Phone repair at home, booked in minutes\./)
   assert.match(html, /Booking Appointment/)
-  assert.match(html, /Schedule home repair/)
-  assert.match(html, /June 2026/)
+  assert.match(html, /Repair services customers can request/)
+  assert.match(html, /Screen Damage/)
+  assert.match(html, /How home service works/)
   assert.match(html, /Book a Repair/)
   assert.match(html, /Create Customer Account/)
   assert.doesNotMatch(html, /Admin Login/)
@@ -101,7 +105,7 @@ test('renders staff entry page on the phoneRepairAdmin path', () => {
   const html = renderApp({ initialPath: '/phoneRepairAdmin' })
 
   assert.match(html, /Phone Repair Staff/)
-  assert.match(html, /class="landing-logo"[^>]+src="data:image\/svg\+xml/)
+  assert.match(html, /class="landing-logo"[^>]*aria-hidden="true"/)
   assert.doesNotMatch(html, /<div class="landing-logo">S<\/div>/)
   assert.match(html, /Staff access for repair operations\./)
   assert.match(html, /Continue as Admin/)
@@ -120,7 +124,7 @@ test('renders the customer login page', () => {
   const html = renderApp({ initialView: 'login' })
 
   assert.match(html, /Welcome back, customer\./)
-  assert.match(html, /Home Service Login/)
+  assert.doesNotMatch(html, /Home Service Login/)
   assert.match(html, /Forgot password\?/)
   assert.match(html, /Create customer account/)
 })
@@ -176,9 +180,10 @@ test('renders the dedicated register page', () => {
 
   assert.match(html, /Create your customer account\./)
   assert.doesNotMatch(html, /auth-logo-image/)
-  assert.match(html, /Customer Registration/)
+  assert.doesNotMatch(html, /Customer Registration/)
   assert.match(html, /register-card/)
   assert.match(html, /First Name/)
+  assert.match(html, /id="contactNumber"[^>]+inputMode="numeric"[^>]+maxLength="11"[^>]+minLength="11"[^>]+pattern="\[0-9\]\{11\}"/)
   assert.match(html, /Confirm Password/)
   assert.match(html, /class="register-submit"[^>]*>Create Account/)
 })
@@ -187,6 +192,8 @@ test('renders the forgot password page', () => {
   const html = renderApp({ initialView: 'forgot' })
 
   assert.match(html, /Recover your customer account\./)
+  assert.doesNotMatch(html, /Password Recovery/)
+  assert.match(html, /forgot-card/)
   assert.match(html, /Forgot Password/)
   assert.match(html, /Send OTP/)
 })
@@ -210,7 +217,7 @@ test('renders the registration OTP verification page', () => {
   assert.match(html, /class="verify-submit"[^>]*>Verify and Continue/)
 })
 
-test('renders the sidebar dashboard when a customer session exists', () => {
+test('renders the customer dashboard when a customer session exists', () => {
   storage.set('hsr.customer.session', JSON.stringify({
     token: 'jwt-token',
     customer: {
@@ -223,13 +230,25 @@ test('renders the sidebar dashboard when a customer session exists', () => {
   const html = renderToString(React.createElement(App))
   const text = textContent(html)
 
-  assert.match(html, /<div class="logo">AL<\/div>/)
-  assert.match(html, /<span>Ada Lovelace<\/span>/)
+  assert.match(html, /customer-dashboard-app/)
+  assert.match(html, /customer-topbar/)
+  assert.match(html, /<div class="customer-avatar">AL<\/div>/)
+  assert.match(html, /<strong>Ada Lovelace<\/strong>/)
   assert.doesNotMatch(html, /<span>Customer<\/span>/)
   assert.match(html, /Dashboard/)
-  assert.match(text, /Welcome, Ada Lovelace\./)
-  assert.match(html, /Book Repair/)
+  assert.match(text, /Welcome back, Ada\./)
+  assert.match(html, /Track your current booking/)
+  assert.match(html, /Quick Booking/)
+  assert.match(html, /Recent Bookings/)
+  assert.match(html, /View all/)
+  assert.match(html, /service-phone-icon/)
+  assert.match(html, /service-battery-icon/)
+  assert.match(html, /service-charging-icon/)
+  assert.match(html, /Book New Repair/)
   assert.match(html, /My Bookings/)
+  assert.doesNotMatch(html, /customer-stats-row/)
+  assert.doesNotMatch(html, /<button class="" type="button">Book Repair<\/button>/)
+  assert.doesNotMatch(html, /<button class="" type="button">Profile<\/button>/)
 })
 
 test('expired stored sessions return to the public customer landing page', () => {
@@ -246,13 +265,13 @@ test('expired stored sessions return to the public customer landing page', () =>
 
   const html = renderToString(React.createElement(App))
 
-  assert.match(html, /Phone Repair Home Service/)
+  assert.match(html, /Phone repair at home, booked in minutes\./)
   assert.match(html, /role="dialog"/)
   assert.match(html, /action-modal session-expired/)
   assert.match(html, /data-icon="session-expired"/)
   assert.match(html, /Session Expired/)
   assert.match(html, /Your session expired\. Please log in again\./)
-  assert.doesNotMatch(html, /Book Repair/)
+  assert.doesNotMatch(html, /My Bookings/)
   assert.equal(storage.has('hsr.customer.session'), false)
 })
 
@@ -295,7 +314,7 @@ test('renders the customer booking page using the fixed booking layout', () => {
   assert.match(html, /GCash/)
   assert.match(html, /Bank Transfer/)
   assert.match(html, /id="fullAddress"[^>]+required/)
-  assert.match(html, /placeholder="Enter house number, street, barangay, city, and province"/)
+  assert.match(html, /placeholder="Enter Address"/)
   assert.match(html, /id="mapSearch"[^>]+required/)
   assert.match(html, /Search Location/)
   assert.match(html, /Map Preview/)
@@ -396,8 +415,8 @@ test('renders my bookings with a view action and booking details page', () => {
   assert.match(listHtml, /class="reference-link"/)
   assert.match(listHtml, /aria-label="Edit booking BK-20260616214900"/)
   assert.match(listHtml, /aria-label="Delete booking BK-20260616214900"/)
-  assert.match(listHtml, /aria-label="Edit booking BK-20260618090000"[^>]+disabled/)
-  assert.match(listHtml, /aria-label="Delete booking BK-20260618090000"[^>]+disabled/)
+  assert.doesNotMatch(listHtml, /aria-label="Edit booking BK-20260618090000"/)
+  assert.doesNotMatch(listHtml, /aria-label="Delete booking BK-20260618090000"/)
   assert.ok(listHtml.indexOf('BK-20260616214900') < listHtml.indexOf('BK-20260618090000'))
   assert.ok(listHtml.indexOf('BK-20260618090000') < listHtml.indexOf('BK-20260618110000'))
   assert.ok(listHtml.indexOf('BK-20260618110000') < listHtml.indexOf('BK-20260618130000'))
@@ -483,17 +502,23 @@ test('renders pending repair requests for admin users', () => {
         repairCategory: 'BATTERY_REPLACEMENT',
         preferredDate: '2026-06-17',
         preferredTime: '10:00:00',
-        bookingStatus: 'COMPLETED',
+        bookingStatus: 'ON_THE_WAY',
       },
     ],
   }))
   const text = textContent(html)
 
-  assert.match(html, /Pending Repair Request/)
+  assert.match(html, /Request Management/)
+  assert.match(html, /admin-request-filters/)
+  assert.match(html, /Status/)
+  assert.match(html, /Repair Type/)
+  assert.match(html, /Payment/)
+  assert.match(html, /Contact/)
   assert.match(html, /Address/)
   assert.match(html, /Action/)
-  assert.match(text, /1 pending request found\./)
+  assert.match(text, /2 shown/)
   assert.match(html, /BK-20260618090000/)
+  assert.match(html, /BK-20260617100000/)
   assert.match(html, /class="reference-link"/)
   assert.match(html, /Ada Lovelace/)
   assert.match(html, /09170000000/)
@@ -502,9 +527,9 @@ test('renders pending repair requests for admin users', () => {
   assert.match(html, /Jun 18, 2026 09:00/)
   assert.match(html, /Approve request/)
   assert.match(html, /Cancel request/)
-  assert.match(html, /button-icon/)
-  assert.doesNotMatch(html, /BK-20260617100000/)
-  assert.doesNotMatch(html, /Grace Hopper/)
+  assert.match(html, /Reject/)
+  assert.match(html, /Grace Hopper/)
+  assert.match(html, /On The Way/)
 
   const confirmationHtml = renderToString(React.createElement(App, {
     initialModule: 'repair-requests',
@@ -546,7 +571,7 @@ test('renders pending repair requests for admin users', () => {
         fullAddress: 'General Trias, Cavite',
         preferredDate: '2026-06-18',
         preferredTime: '09:00:00',
-        bookingStatus: 'APPROVED',
+        bookingStatus: 'ON_THE_WAY',
         createdAt: '2026-06-13T10:00:00',
       },
     ],
@@ -557,6 +582,8 @@ test('renders pending repair requests for admin users', () => {
   assert.match(detailHtml, /Customer Information/)
   assert.match(detailHtml, /Ada Lovelace/)
   assert.match(detailHtml, /09170000000/)
+  assert.match(detailHtml, /On The Way/)
+  assert.match(detailHtml, /class="admin-request-status progress"/)
   assert.match(detailHtml, /Screen has black lines\./)
   assert.match(detailHtml, /Pinned Location/)
   assert.match(detailHtml, /Google Maps customer location pin/)
@@ -619,10 +646,54 @@ test('renders assign technician form with approved requests and available techni
   assert.doesNotMatch(text, /Rico Reyes/)
   assert.match(html, /Assigned Schedule/)
   assert.match(html, /value="2026-06-18T09:00"/)
+  assert.match(html, /Repair Fee/)
+  assert.match(html, /placeholder="Enter Repair Fee"/)
   assert.match(html, /Admin Notes/)
   assert.match(html, /Request Preview/)
   assert.match(html, /Customer Location/)
   assert.match(html, /Google Maps customer location pin/)
+})
+
+test('renders admin repair request edit page with limited editable fields', () => {
+  storage.set('hsr.customer.session', JSON.stringify({
+    token: 'jwt-token',
+    email: 'admin@example.com',
+    role: 'ADMIN',
+  }))
+
+  const html = renderToString(React.createElement(App, {
+    initialModule: 'repair-request-edit',
+    initialBookings: [
+      {
+        bookingId: 'booking-1',
+        bookingReference: 'BK-20260618090000',
+        customerName: 'Ada Lovelace',
+        customerContactNumber: '09171234567',
+        deviceBrand: 'Samsung',
+        deviceModel: 'Galaxy A55',
+        repairCategory: 'SCREEN_REPAIR',
+        issueDescription: 'Screen has black lines.',
+        fullAddress: 'General Trias, Cavite',
+        preferredDate: '2026-06-18',
+        preferredTime: '09:00:00',
+        paymentMethod: 'CASH',
+        repairFee: 1500,
+        bookingStatus: 'ASSIGNED',
+      },
+    ],
+  }))
+
+  assert.match(html, /Edit Repair Request/)
+  assert.match(html, /Only repair fee, payment method, payment status, repair issue, and status can be edited\./)
+  assert.match(html, /id="bookingReference"[^>]+disabled=""[^>]+name="bookingReference"/)
+  assert.match(html, /id="deviceBrand"[^>]+disabled=""[^>]+name="deviceBrand"/)
+  assert.match(html, /id="adminEditIssueDescription"[^>]+disabled/)
+  assert.match(html, /name="repairCategory"/)
+  assert.match(html, /name="repairFee"/)
+  assert.match(html, /name="paymentMethod"/)
+  assert.match(html, /name="paymentStatus"/)
+  assert.match(html, /name="bookingStatus"/)
+  assert.match(html, /Save Changes/)
 })
 
 test('renders admin technicians CRUD controls and schedules', () => {
@@ -684,7 +755,7 @@ test('renders admin technicians CRUD controls and schedules', () => {
   assert.match(html, /Technicians/)
   assert.match(techniciansHtml, /Add Technician/)
   assert.match(techniciansHtml, /Search Technician/)
-  assert.match(techniciansHtml, /Search technician name/)
+  assert.match(techniciansHtml, /Enter Search Technician/)
   assert.match(techniciansHtml, /Technician List/)
   assert.match(techniciansHtml, /Available Schedule/)
   assert.doesNotMatch(techniciansHtml, /<th>Specialization<\/th>/)
