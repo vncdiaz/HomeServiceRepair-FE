@@ -26,11 +26,12 @@ export function CustomerAuthPage({
   onRegister,
   onRegisterChange,
   onResetChange,
+  onResetOtpContinue,
   onResetPassword,
   onSetView,
   onVerifyOtp,
 }) {
-  const pageClassName = view === 'reset-otp'
+  const pageClassName = view === 'reset-otp' || view === 'reset-password'
     ? 'login-page customer-login-page reset-password-page'
     : 'login-page customer-login-page'
 
@@ -111,10 +112,10 @@ export function CustomerAuthPage({
         )}
 
         {view === 'reset-otp' && (
-          <form className="form-card reset-card" onSubmit={onResetPassword}>
+          <form className="form-card reset-card" onSubmit={onResetOtpContinue}>
             <span className="role-badge">Input OTP</span>
             <h2>Reset Password</h2>
-            <p>Input the 6-digit OTP sent to your email and create a new password.</p>
+            <p>Input the 6-digit OTP sent to your email.</p>
 
             <Field
               autoComplete="one-time-code"
@@ -129,6 +130,26 @@ export function CustomerAuthPage({
               placeholder="Enter 6-digit OTP Code"
               required
             />
+
+            <button type="submit" disabled={loading}>
+              {loading ? 'Checking...' : 'Continue'}
+            </button>
+
+            <div className="secondary-link">
+              Need to request another OTP?{' '}
+              <button type="button" onClick={() => onSetView('forgot')}>
+                Send again
+              </button>
+            </div>
+          </form>
+        )}
+
+        {view === 'reset-password' && (
+          <form className="form-card reset-card" onSubmit={onResetPassword}>
+            <span className="role-badge">Change Password</span>
+            <h2>Create New Password</h2>
+            <p>Enter your new password to finish resetting your account.</p>
+
             <Field
               autoComplete="new-password"
               label="New Password"
@@ -154,13 +175,13 @@ export function CustomerAuthPage({
             />
 
             <button type="submit" disabled={loading}>
-              {loading ? 'Resetting...' : 'Reset Password'}
+              {loading ? 'Saving...' : 'Save Password'}
             </button>
 
             <div className="secondary-link">
-              Need to request another OTP?{' '}
-              <button type="button" onClick={() => onSetView('forgot')}>
-                Send again
+              Wrong OTP?{' '}
+              <button type="button" onClick={() => onSetView('reset-otp')}>
+                Back to OTP
               </button>
             </div>
           </form>

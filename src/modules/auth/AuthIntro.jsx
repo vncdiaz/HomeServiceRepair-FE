@@ -4,7 +4,8 @@ export function AuthIntro({ view }) {
   const isRegister = view === 'register'
   const isVerify = view === 'verify'
   const isForgot = view === 'forgot'
-  const isReset = view === 'reset-otp'
+  const isReset = view === 'reset-otp' || view === 'reset-password'
+  const isResetPassword = view === 'reset-password'
   const isAdmin = view === 'admin-login'
   const isTechnician = view === 'technician-login'
 
@@ -14,9 +15,9 @@ export function AuthIntro({ view }) {
         {isAdmin
           ? 'Manage bookings and technician assignment.'
           : isTechnician
-            ? 'Manage assigned repair jobs.'
+          ? 'Manage assigned repair jobs.'
             : isReset
-          ? 'Input your reset OTP.'
+          ? isResetPassword ? 'Create your new password.' : 'Input your reset OTP.'
           : isForgot
             ? 'Recover your customer account.'
             : isVerify
@@ -29,9 +30,11 @@ export function AuthIntro({ view }) {
         {isAdmin
           ? 'Admins can review repair requests, assign technicians, monitor payments, and view service reports.'
           : isTechnician
-            ? 'Technicians can view assigned jobs, check customer details, navigate to location, update status, and submit repair reports.'
+          ? 'Technicians can view assigned jobs, check customer details, navigate to location, update status, and submit repair reports.'
             : isReset
-          ? 'Use the OTP from your email to set a new password and return to your account.'
+          ? isResetPassword
+            ? 'Set a new password after confirming the reset OTP.'
+            : 'Use the OTP from your email to continue password recovery.'
           : isForgot
             ? 'Request a password reset OTP for your customer account.'
             : isVerify

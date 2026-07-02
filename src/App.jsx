@@ -387,6 +387,25 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
     }
   }
 
+  function handleResetOtpContinue(event) {
+    event.preventDefault()
+    setMessage(null)
+    setActionModal(null)
+
+    if (!resetForm.email) {
+      showAuthModal('error', 'Reset Password Error', 'Please request a reset OTP before continuing.')
+      setView('forgot')
+      return
+    }
+
+    if (!OTP_CODE_PATTERN.test(resetForm.otpCode)) {
+      showAuthModal('error', 'Reset Password Error', 'OTP code must be exactly 6 digits.')
+      return
+    }
+
+    setView('reset-password')
+  }
+
   async function handleResetPassword(event) {
     event.preventDefault()
     setMessage(null)
@@ -394,6 +413,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
 
     if (!resetForm.email) {
       showAuthModal('error', 'Reset Password Error', 'Please request a reset OTP before resetting your password.')
+      setView('forgot')
       return
     }
 
@@ -828,6 +848,7 @@ function App({ initialView, initialModule, initialPath, initialBookings = [], in
       onRegister={handleRegister}
       onRegisterChange={updateForm(setRegisterForm)}
       onResetChange={updateForm(setResetForm)}
+      onResetOtpContinue={handleResetOtpContinue}
       onResetPassword={handleResetPassword}
       onSetView={setView}
       onVerifyOtp={handleVerifyOtp}
